@@ -119,7 +119,6 @@ jobs:
           name: ${{ matrix.artifact_name }}
           path: ${{ matrix.artifact_path }}
           retention-days: 30
-          archive: false
 
       - name: Upload macOS portable zip
         if: matrix.target == 'macos'
@@ -128,7 +127,6 @@ jobs:
           name: TGDrop-macos-arm64.zip
           path: release/TGDrop-macos-arm64.zip
           retention-days: 30
-          archive: false
 
   release:
     name: Publish GitHub Release
