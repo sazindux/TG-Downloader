@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# Secrets, sessions, and runtime data (never commit)
+app/build_config.py
+.env
+*.session
+*.session-journal
+TGDropData/
+Downloads/
+
+# Build outputs
+build/
+dist/
+release/
+*.dmg
+
+# OS noise
+.DS_Store
+Thumbs.db
