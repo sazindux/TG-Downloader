@@ -4,6 +4,32 @@ Portable, cross-platform Telegram Media Downloader built with **Python 3.13**, *
 
 > **Unofficial Client Notice:** TGDrop is an unofficial desktop tool that uses the official Telegram API. It is not affiliated with Telegram FZ-LLC and does not use official Telegram logos or branding. Your API credentials and login session stay strictly on your device.
 
+## Download
+
+Grab the latest build directly below (or browse all versions on the [Releases page](https://github.com/sazindux/TG-Downloader/releases)):
+
+| System | File | Size (v1.1.0) | Notes |
+| --- | --- | --- | --- |
+| Windows (64-bit) | [TGDrop-windows-x64.zip](https://github.com/sazindux/TG-Downloader/releases/latest/download/TGDrop-windows-x64.zip) | 44.4 MB | Extract the folder and run `TGDrop.exe` |
+| macOS (Apple Silicon) | [TGDrop-macos-arm64.dmg](https://github.com/sazindux/TG-Downloader/releases/latest/download/TGDrop-macos-arm64.dmg) | 37.5 MB | Recommended disk image for M-series Macs |
+| macOS (Apple Silicon) | [TGDrop-macos-arm64.zip](https://github.com/sazindux/TG-Downloader/releases/latest/download/TGDrop-macos-arm64.zip) | 32.7 MB | Portable zip archive for M-series Macs |
+| Linux (64-bit / x86_64) | [TGDrop-linux-x64.tar.gz](https://github.com/sazindux/TG-Downloader/releases/latest/download/TGDrop-linux-x64.tar.gz) | 79.4 MB | Extract with `tar -xzf TGDrop-linux-x64.tar.gz` and run `TGDrop` |
+
+*Skip `Source code (zip)` and `Source code (tar.gz)` unless you want to build from source.*
+
+### How to Check Your PC
+
+- **Windows:** Open **Settings > System > About** and check **System type**. If it says `64-bit operating system` (`x64-based processor`), download [TGDrop-windows-x64.zip](https://github.com/sazindux/TG-Downloader/releases/latest/download/TGDrop-windows-x64.zip).
+- **macOS:** Click the **Apple menu > About This Mac** and check **Chip**. If it shows `Apple` (M-series / Apple Silicon), download the [`.dmg`](https://github.com/sazindux/TG-Downloader/releases/latest/download/TGDrop-macos-arm64.dmg) or [`.zip`](https://github.com/sazindux/TG-Downloader/releases/latest/download/TGDrop-macos-arm64.zip) above. Intel-based Macs are not included in this build.
+- **Linux:** Run `uname -m` in a terminal. If it prints `x86_64`, download [TGDrop-linux-x64.tar.gz](https://github.com/sazindux/TG-Downloader/releases/latest/download/TGDrop-linux-x64.tar.gz).
+
+### First Launch & Troubleshooting
+
+- **API Setup:** On first launch, follow the built-in guided setup to enter your own free `api_id` and `api_hash` from `my.telegram.org` (auto-fills from clipboard), then sign in with your phone number, OTP, and 2FA password if enabled. Your credentials and session stay only on your device.
+- **Unsigned app warnings:** On Windows SmartScreen, click **More info > Run anyway**. On macOS Gatekeeper, right-click `TGDrop.app` -> **Open** (or go to **System Settings > Privacy & Security > Open Anyway** / run `xattr -cr TGDrop.app` in Terminal).
+- **Linux minimal distros:** If the window fails to launch, ensure `libxcb-cursor0` is installed (e.g., `sudo apt install libxcb-cursor0`).
+- **Play while downloading:** Installing **VLC** or **mpv** gives smooth streaming for `.mkv` and other formats while a download is still in progress.
+
 ## Key Features (v1.1.0)
 
 - **Public-Safe Guided BYOK Setup (EN / සිංහල):** If a build has no bundled API credentials, TGDrop launches straight into a 4-step Guided API Setup screen with an English / Sinhala toggle, one-click `my.telegram.org` launcher, copyable app-name chips (`TGDrop Client`, `tgdropapp`), and privacy-scoped clipboard auto-detection (rejects BotFather tokens automatically).
