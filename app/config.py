@@ -10,6 +10,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Optional
 
+from app.api_cred_parser import API_HASH_EXACT_RE, MAX_INT32
 from app.constants import (
     DEFAULT_CONNECTIONS,
     DEFAULT_MAX_CONCURRENT_FILES,
@@ -63,6 +64,8 @@ class AppSettings:
     proxy_password: str = ""
     custom_api_id: int = 0
     custom_api_hash: str = ""
+    custom_player_path: str = ""
+    auto_clipboard_api: bool = True
 
     def proxy_config(self) -> ProxyConfig:
         return ProxyConfig(
@@ -94,10 +97,13 @@ class AppSettings:
         except (TypeError, ValueError):
             self.proxy_port = 1080
         try:
-            self.custom_api_id = max(0, int(self.custom_api_id))
+            val = int(self.custom_api_id)
+            self.custom_api_id = val if 0 <= val <= MAX_INT32 else 0
         except (TypeError, ValueError):
             self.custom_api_id = 0
         self.custom_api_hash = str(self.custom_api_hash or "").strip()
+        self.custom_player_path = str(self.custom_player_path or "").strip()
+        self.auto_clipboard_api = bool(self.auto_clipboard_api)
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,11 +112,14 @@ class ResolvedCredentials:
 
     api_id: int
     api_hash: str
-    source: str  # "Custom override" | "Built-in build config" | "Environment" | "Not configured"
+    source: str  # "Saved on this device" | "Built-in build config" | "Environment" | "Not configured"
 
     @property
     def is_valid(self) -> bool:
-        return self.api_id > 0 and len(self.api_hash.strip()) >= 16
+        return (
+            1 <= self.api_id <= MAX_INT32
+            and bool(API_HASH_EXACT_RE.match(self.api_hash.strip()))
+        )
 
 
 def _load_build_config() -> tuple[int, str]:
@@ -173,19 +182,22 @@ class ConfigManager:
     def resolve_credentials(self) -> ResolvedCredentials:
         """Resolve Telegram API credentials using the strict priority chain:
 
-        1. Runtime override in portable config.json
-        2. Build-time injected app/build_config.py
+        1. Saved user credentials in portable TGDropData/config.json
+        2. Optional build-time injected app/build_config.py
         3. Environment variables TG_API_ID / TG_API_HASH
         """
-        if self.settings.custom_api_id > 0 and len(self.settings.custom_api_hash) >= 16:
+        if (
+            1 <= self.settings.custom_api_id <= MAX_INT32
+            and API_HASH_EXACT_RE.match(self.settings.custom_api_hash)
+        ):
             return ResolvedCredentials(
                 api_id=self.settings.custom_api_id,
                 api_hash=self.settings.custom_api_hash,
-                source="Custom override",
+                source="Saved on this device",
             )
 
         build_id, build_hash = _load_build_config()
-        if build_id > 0 and len(build_hash) >= 16:
+        if 1 <= build_id <= MAX_INT32 and API_HASH_EXACT_RE.match(build_hash):
             return ResolvedCredentials(
                 api_id=build_id,
                 api_hash=build_hash,
@@ -193,7 +205,7 @@ class ConfigManager:
             )
 
         env_id, env_hash = _load_env_credentials()
-        if env_id > 0 and len(env_hash) >= 16:
+        if 1 <= env_id <= MAX_INT32 and API_HASH_EXACT_RE.match(env_hash):
             return ResolvedCredentials(
                 api_id=env_id,
                 api_hash=env_hash,
@@ -204,7 +216,7 @@ class ConfigManager:
 
     def set_custom_credentials(self, api_id: int, api_hash: str) -> None:
         self.settings.custom_api_id = max(0, int(api_id))
-        self.settings.custom_api_hash = api_hash.strip()
+        self.settings.custom_api_hash = api_hash.strip().lower()
         self.save()
 
     def clear_custom_credentials(self) -> None:

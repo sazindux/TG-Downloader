@@ -1,4 +1,4 @@
-"""Zero-API-prompt Telegram authentication flow: Phone -> OTP -> 2FA (with fallback API modal)."""
+"""Telegram authentication flow: Phone -> OTP -> 2FA (delegates missing/invalid API keys to Guided Setup)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ from typing import Optional
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
-    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -20,93 +19,17 @@ from PySide6.QtWidgets import (
 
 from app.config import ConfigManager
 from app.core.tg_client import AuthFlowError, TGClientManager
-from app.icons import get_app_logo_pixmap, get_icon
+from app.icons import get_app_logo_pixmap
 from app.models import UserAccountInfo
 from app.ui.components import IconButton
 from app.ui.theme import get_palette
-
-
-class ApiCredentialsDialog(QDialog):
-    """Inline modal shown ONLY if no API credentials exist or on API_ID_PUBLISHED_FLOOD."""
-
-    def __init__(
-        self,
-        config_manager: ConfigManager,
-        *,
-        theme_name: str = "dark",
-        parent: Optional[QWidget] = None,
-    ) -> None:
-        super().__init__(parent)
-        self.config_manager = config_manager
-        self.setWindowTitle("Telegram API Credentials")
-        self.setModal(True)
-        self.setFixedWidth(440)
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 24, 24, 24)
-        layout.setSpacing(12)
-
-        title = QLabel("Configure Telegram API Credentials")
-        title.setObjectName("TitleLabel")
-        layout.addWidget(title)
-
-        note = QLabel(
-            "This build does not have bundled API credentials. "
-            "Create a free API ID and API Hash at my.telegram.org and enter them below."
-        )
-        note.setObjectName("MutedLabel")
-        note.setWordWrap(True)
-        layout.addWidget(note)
-
-        self.api_id_input = QLineEdit()
-        self.api_id_input.setPlaceholderText("API ID (numbers only)")
-        if config_manager.settings.custom_api_id > 0:
-            self.api_id_input.setText(str(config_manager.settings.custom_api_id))
-        layout.addWidget(QLabel("API ID"))
-        layout.addWidget(self.api_id_input)
-
-        self.api_hash_input = QLineEdit()
-        self.api_hash_input.setPlaceholderText("API Hash (32-character hex string)")
-        self.api_hash_input.setText(config_manager.settings.custom_api_hash)
-        layout.addWidget(QLabel("API Hash"))
-        layout.addWidget(self.api_hash_input)
-
-        self.error_label = QLabel("")
-        self.error_label.setObjectName("ErrorLabel")
-        self.error_label.setWordWrap(True)
-        self.error_label.setVisible(False)
-        layout.addWidget(self.error_label)
-
-        btn_row = QHBoxLayout()
-        btn_row.addStretch(1)
-        cancel_btn = QPushButton("Cancel")
-        cancel_btn.clicked.connect(self.reject)
-        save_btn = QPushButton("Save Credentials")
-        save_btn.setObjectName("PrimaryButton")
-        save_btn.clicked.connect(self._on_save)
-        btn_row.addWidget(cancel_btn)
-        btn_row.addWidget(save_btn)
-        layout.addLayout(btn_row)
-
-    def _on_save(self) -> None:
-        raw_id = self.api_id_input.text().strip()
-        raw_hash = self.api_hash_input.text().strip()
-        if not raw_id.isdigit() or int(raw_id) <= 0:
-            self.error_label.setText("API ID must be a positive integer.")
-            self.error_label.setVisible(True)
-            return
-        if len(raw_hash) < 16:
-            self.error_label.setText("API Hash appears too short. Copy the full hash from my.telegram.org.")
-            self.error_label.setVisible(True)
-            return
-        self.config_manager.set_custom_credentials(int(raw_id), raw_hash)
-        self.accept()
 
 
 class AuthWidget(QWidget):
     """Centered Telegram-style sign-in screen: Phone Number -> OTP Code -> 2FA Password."""
 
     authenticated = Signal(object)  # UserAccountInfo
+    edit_api_requested = Signal()
 
     def __init__(
         self,
@@ -139,14 +62,14 @@ class AuthWidget(QWidget):
 
         card = QFrame()
         card.setObjectName("Card")
-        card.setFixedWidth(420)
+        card.setFixedWidth(430)
         card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(32, 32, 32, 32)
+        card_layout.setContentsMargins(32, 30, 32, 28)
         card_layout.setSpacing(14)
 
         logo_label = QLabel()
         logo_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        logo_label.setPixmap(get_app_logo_pixmap(56))
+        logo_label.setPixmap(get_app_logo_pixmap(54))
         card_layout.addWidget(logo_label)
 
         title = QLabel("Sign in to TGDrop")
@@ -260,7 +183,7 @@ class AuthWidget(QWidget):
         t_lay.addWidget(back_btn, alignment=Qt.AlignmentFlag.AlignCenter)
         self.stack.addWidget(twofa_page)
 
-        # Inline error and optional API credential edit link
+        # Inline error and edit API credentials link
         self.error_label = QLabel("")
         self.error_label.setObjectName("ErrorLabel")
         self.error_label.setWordWrap(True)
@@ -270,9 +193,16 @@ class AuthWidget(QWidget):
         self.edit_api_btn = QPushButton("Edit API Credentials")
         self.edit_api_btn.setObjectName("GhostButton")
         self.edit_api_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.edit_api_btn.setVisible(False)
-        self.edit_api_btn.clicked.connect(self.open_api_dialog)
+        self.edit_api_btn.clicked.connect(self.edit_api_requested.emit)
         card_layout.addWidget(self.edit_api_btn, alignment=Qt.AlignmentFlag.AlignCenter)
+
+        disclosure = QLabel(
+            "Unofficial tool using the Telegram API. Credentials stay only on this device."
+        )
+        disclosure.setObjectName("MutedLabel")
+        disclosure.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        disclosure.setWordWrap(True)
+        card_layout.addWidget(disclosure)
 
         center_row.addWidget(card)
         center_row.addStretch(1)
@@ -284,24 +214,6 @@ class AuthWidget(QWidget):
         p = get_palette(theme_name)
         icon_name = "eye_off" if self._password_visible else "eye"
         self.eye_btn.set_icon_name(icon_name, p.text_secondary)
-
-    def ensure_credentials_or_prompt(self) -> bool:
-        """Return True if credentials are ready; otherwise show the fallback API modal."""
-        if self.config_manager.resolve_credentials().is_valid:
-            self.edit_api_btn.setVisible(False)
-            return True
-        return self.open_api_dialog()
-
-    def open_api_dialog(self) -> bool:
-        dlg = ApiCredentialsDialog(
-            self.config_manager, theme_name=self._theme_name, parent=self
-        )
-        if dlg.exec() == QDialog.DialogCode.Accepted:
-            self._clear_error()
-            self.edit_api_btn.setVisible(False)
-            asyncio.create_task(self.tg_manager.disconnect())
-            return True
-        return False
 
     def reset_to_phone(self) -> None:
         self._clear_error()
@@ -327,15 +239,13 @@ class AuthWidget(QWidget):
         p = get_palette(self._theme_name)
         self.eye_btn.set_icon_name("eye_off" if self._password_visible else "eye", p.text_secondary)
 
-    def _show_error(self, message: str, *, show_api_edit: bool = False) -> None:
+    def _show_error(self, message: str) -> None:
         self.error_label.setText(message)
         self.error_label.setVisible(True)
-        self.edit_api_btn.setVisible(show_api_edit)
 
     def _clear_error(self) -> None:
         self.error_label.setText("")
         self.error_label.setVisible(False)
-        self.edit_api_btn.setVisible(False)
 
     def _set_busy(self, busy: bool) -> None:
         self.send_code_btn.setEnabled(not busy and self._flood_remaining <= 0)
@@ -365,10 +275,8 @@ class AuthWidget(QWidget):
             self._trigger_verify_code()
 
     def _trigger_send_code(self) -> None:
-        if not self.ensure_credentials_or_prompt():
-            self._show_error(
-                "API credentials are required to sign in.", show_api_edit=True
-            )
+        if not self.config_manager.resolve_credentials().is_valid:
+            self.edit_api_requested.emit()
             return
         asyncio.create_task(self._do_send_code())
 
@@ -387,7 +295,7 @@ class AuthWidget(QWidget):
             self.stack.setCurrentIndex(1)
             self.otp_input.setFocus()
         except AuthFlowError as exc:
-            self._show_error(exc.message, show_api_edit=exc.api_credential_error)
+            self._show_error(exc.message)
             if exc.flood_seconds > 0:
                 self._start_flood_countdown(exc.flood_seconds)
         except Exception as exc:
@@ -412,7 +320,7 @@ class AuthWidget(QWidget):
                 self.stack.setCurrentIndex(2)
                 self.password_input.setFocus()
             else:
-                self._show_error(exc.message, show_api_edit=exc.api_credential_error)
+                self._show_error(exc.message)
                 if exc.flood_seconds > 0:
                     self._start_flood_countdown(exc.flood_seconds)
         except Exception as exc:

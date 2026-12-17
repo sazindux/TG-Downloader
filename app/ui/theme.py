@@ -16,6 +16,8 @@ class ThemePalette:
     input_bg: str
     hover: str
     border: str
+    divider: str
+    progress_track: str
     accent: str
     accent_hover: str
     accent_pressed: str
@@ -24,6 +26,7 @@ class ThemePalette:
     success: str
     warning: str
     danger: str
+    queued: str
     pill_bg: str
     nav_active_bg: str
 
@@ -36,6 +39,8 @@ DARK_PALETTE = ThemePalette(
     input_bg="#242F3D",
     hover="#2A3746",
     border="#2B3948",
+    divider="#22303F",
+    progress_track="#2B3948",
     accent="#2AABEE",
     accent_hover="#229ED9",
     accent_pressed="#1C88BC",
@@ -44,6 +49,7 @@ DARK_PALETTE = ThemePalette(
     success="#39B54A",
     warning="#E6A23C",
     danger="#E5534B",
+    queued="#6C8299",
     pill_bg="#243140",
     nav_active_bg="#233344",
 )
@@ -56,6 +62,8 @@ LIGHT_PALETTE = ThemePalette(
     input_bg="#F0F3F7",
     hover="#E6ECF2",
     border="#DCE3EC",
+    divider="#E3E9F0",
+    progress_track="#DCE3EC",
     accent="#2AABEE",
     accent_hover="#229ED9",
     accent_pressed="#1B85BA",
@@ -64,6 +72,7 @@ LIGHT_PALETTE = ThemePalette(
     success="#2E9E3F",
     warning="#D48806",
     danger="#D93B34",
+    queued="#8898AA",
     pill_bg="#EAF0F6",
     nav_active_bg="#E6F4FC",
 )
@@ -93,6 +102,11 @@ QFrame#Sidebar {{
     border-right: 1px solid {p.border};
 }}
 
+QFrame#SidebarFooter {{
+    background-color: transparent;
+    border-top: 1px solid {p.divider};
+}}
+
 QFrame#Card {{
     background-color: {p.card};
     border: 1px solid {p.border};
@@ -113,6 +127,8 @@ QFrame#ToastBanner {{
 
 QLabel {{
     background-color: transparent;
+    padding-top: 1px;
+    padding-bottom: 1px;
 }}
 
 QLabel#TitleLabel {{
@@ -179,7 +195,7 @@ QPushButton {{
     color: {p.text};
     border: 1px solid {p.border};
     border-radius: 8px;
-    padding: 8px 14px;
+    padding: 7px 14px;
     font-weight: 500;
 }}
 
@@ -228,7 +244,7 @@ QPushButton#GhostButton {{
     background-color: transparent;
     border: 1px solid transparent;
     color: {p.text_secondary};
-    padding: 6px 10px;
+    padding: 5px 10px;
 }}
 
 QPushButton#GhostButton:hover {{
@@ -308,16 +324,38 @@ QCheckBox::indicator:checked {{
 }}
 
 QProgressBar {{
-    background-color: {p.input_bg};
+    background-color: {p.progress_track};
     border: none;
-    border-radius: 4px;
-    height: 8px;
+    border-radius: 3px;
+    min-height: 6px;
+    max-height: 6px;
     text-align: center;
 }}
 
 QProgressBar::chunk {{
     background-color: {p.accent};
-    border-radius: 4px;
+    border-radius: 3px;
+    margin: 0px;
+}}
+
+QProgressBar[status="downloading"]::chunk {{
+    background-color: {p.accent};
+}}
+
+QProgressBar[status="completed"]::chunk {{
+    background-color: {p.success};
+}}
+
+QProgressBar[status="paused"]::chunk {{
+    background-color: {p.warning};
+}}
+
+QProgressBar[status="failed"]::chunk {{
+    background-color: {p.danger};
+}}
+
+QProgressBar[status="queued"]::chunk {{
+    background-color: {p.queued};
 }}
 
 QScrollArea {{

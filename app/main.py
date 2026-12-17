@@ -17,6 +17,7 @@ from app.config import ConfigManager
 from app.constants import APP_NAME, APP_ORG
 from app.core.downloader import DownloadManager
 from app.core.post_fetcher import PostFetcher
+from app.core.stream_server import LocalStreamServer
 from app.core.tg_client import TGClientManager
 from app.db import DownloadStore
 from app.paths import resolve_app_paths
@@ -90,7 +91,6 @@ def main() -> int:
 
     config_manager = ConfigManager(paths.config_path, paths.default_downloads_dir)
     store = DownloadStore(paths.db_path)
-    # Crash recovery: transition any interrupted DOWNLOADING/QUEUED rows to PAUSED
     recovered = store.recover_interrupted_downloads()
     if recovered > 0:
         logging.getLogger(__name__).info(
@@ -105,6 +105,7 @@ def main() -> int:
         post_fetcher=post_fetcher,
         config_manager=config_manager,
     )
+    stream_server = LocalStreamServer(download_manager)
 
     loop = qasync.QEventLoop(app)
     asyncio.set_event_loop(loop)
@@ -116,6 +117,7 @@ def main() -> int:
         tg_manager=tg_manager,
         post_fetcher=post_fetcher,
         download_manager=download_manager,
+        stream_server=stream_server,
     )
     window.show()
 

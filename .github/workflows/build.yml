@@ -84,16 +84,17 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements-dev.txt
 
-      - name: Inject build-time Telegram API configuration
-        env:
-          TG_API_ID: ${{ secrets.TG_API_ID }}
-          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+      - name: Ensure public-safe build (no embedded API credentials)
         run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            python scripts/inject_build_config.py --allow-missing
-          else
-            python scripts/inject_build_config.py --allow-missing
+          # v1.1.0+: public builds must NOT bundle any api_id / api_hash.
+          # Running the injector WITHOUT credentials removes any build_config.py
+          # present, so repository secrets can never leak into release binaries.
+          python scripts/inject_build_config.py --allow-missing
+          if [ -f app/build_config.py ]; then
+            echo "ERROR: app/build_config.py exists - credentials would be embedded in the binary."
+            exit 1
           fi
+          echo "OK: no API credentials will be embedded; end users use the Guided API Setup screen."
         shell: bash
 
       - name: Generate application icons

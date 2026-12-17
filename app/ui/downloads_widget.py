@@ -1,4 +1,4 @@
-"""Unified Downloads tab: Active, Queued, Paused, Failed, and Completed tasks."""
+"""Unified Downloads tab with semantic progress bars, Play-While-Downloading, and friendly errors."""
 
 from __future__ import annotations
 
@@ -7,13 +7,15 @@ from pathlib import Path
 from typing import Optional
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QAction, QGuiApplication, QPixmap
+from PySide6.QtGui import QAction, QGuiApplication, QPixmap, QResizeEvent
 from PySide6.QtWidgets import (
+    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
     QMenu,
     QMessageBox,
+    QPlainTextEdit,
     QProgressBar,
     QPushButton,
     QScrollArea,
@@ -21,7 +23,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.config import ConfigManager
 from app.core.downloader import DownloadManager
+from app.core.stream_server import LocalStreamServer
 from app.db import DownloadStore
 from app.icons import get_icon, media_type_icon_name
 from app.models import DownloadStatus, DownloadTask
@@ -30,17 +34,73 @@ from app.ui.theme import get_palette
 from app.utils import (
     format_bytes,
     format_eta,
+    format_friendly_error,
     format_speed,
+    is_streamable_media,
+    launch_stream_in_player,
     open_file_in_os,
     reveal_in_file_manager,
 )
 
 
+class ErrorDetailsDialog(QDialog):
+    """Compact modal showing full technical error details with a one-click Copy Error button."""
+
+    def __init__(
+        self,
+        file_name: str,
+        summary: str,
+        raw_error: str,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Download Error Details")
+        self.setMinimumWidth(460)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(10)
+
+        title = QLabel(file_name)
+        title.setObjectName("SectionTitle")
+        title.setWordWrap(True)
+        lay.addWidget(title)
+
+        sum_lbl = QLabel(summary)
+        sum_lbl.setObjectName("ErrorLabel")
+        sum_lbl.setWordWrap(True)
+        lay.addWidget(sum_lbl)
+
+        box = QPlainTextEdit()
+        box.setReadOnly(True)
+        box.setPlainText(raw_error or summary)
+        box.setFixedHeight(130)
+        lay.addWidget(box)
+
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        copy_btn = QPushButton("Copy Error")
+        copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        copy_btn.clicked.connect(
+            lambda: (
+                QGuiApplication.clipboard().setText(raw_error or summary),
+                copy_btn.setText("Copied"),
+            )
+        )
+        close_btn = QPushButton("Close")
+        close_btn.setObjectName("PrimaryButton")
+        close_btn.clicked.connect(self.accept)
+        btns.addWidget(copy_btn)
+        btns.addWidget(close_btn)
+        lay.addLayout(btns)
+
+
 class DownloadRowWidget(QFrame):
-    """Visual row representing a single download task with progress, speed, and actions."""
+    """Visual row representing a single download task with progress, play/stream, and actions."""
 
     pause_requested = Signal(int)
     resume_requested = Signal(int)
+    stream_requested = Signal(int)
     remove_requested = Signal(int, bool)  # download_id, delete_files
     toast_requested = Signal(str, str)  # message, kind
 
@@ -54,6 +114,10 @@ class DownloadRowWidget(QFrame):
         super().__init__(parent)
         self.task = task
         self._theme_name = theme_name
+        self._full_name = task.file_name
+        self._full_metrics = ""
+        self._raw_error = task.error_message
+        self._friendly_error = ""
         self.setObjectName("Card")
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self._open_context_menu)
@@ -69,7 +133,7 @@ class DownloadRowWidget(QFrame):
 
         # Icon / thumbnail
         self.icon_label = QLabel()
-        self.icon_label.setFixedSize(44, 44)
+        self.icon_label.setFixedSize(46, 46)
         self.icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.icon_label.setStyleSheet(
             f"background-color: {p.input_bg}; border-radius: 8px;"
@@ -78,12 +142,13 @@ class DownloadRowWidget(QFrame):
 
         # Middle progress & metadata column
         mid = QVBoxLayout()
-        mid.setSpacing(6)
+        mid.setSpacing(7)
 
         top_row = QHBoxLayout()
         top_row.setSpacing(8)
         self.name_label = QLabel("")
-        self.name_label.setStyleSheet("font-weight: 600;")
+        self.name_label.setStyleSheet("font-weight: 600; padding-top: 2px; padding-bottom: 2px;")
+        self.name_label.setMinimumHeight(22)
         top_row.addWidget(self.name_label, 1)
 
         self.chat_label = QLabel("")
@@ -97,18 +162,34 @@ class DownloadRowWidget(QFrame):
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setTextVisible(False)
-        self.progress_bar.setFixedHeight(8)
+        self.progress_bar.setFixedHeight(6)
         mid.addWidget(self.progress_bar)
 
+        metrics_row = QHBoxLayout()
+        metrics_row.setSpacing(8)
         self.metrics_label = QLabel("")
         self.metrics_label.setObjectName("MutedLabel")
-        mid.addWidget(self.metrics_label)
+        self.metrics_label.setMinimumHeight(20)
+        metrics_row.addWidget(self.metrics_label, 1)
+
+        self.details_btn = QPushButton("Details")
+        self.details_btn.setObjectName("GhostButton")
+        self.details_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.details_btn.setStyleSheet("padding: 1px 6px; font-size: 11px;")
+        self.details_btn.setVisible(False)
+        self.details_btn.clicked.connect(self._open_error_details)
+        metrics_row.addWidget(self.details_btn)
+        mid.addLayout(metrics_row)
 
         layout.addLayout(mid, 1)
 
         # Action icon buttons
         actions = QHBoxLayout()
         actions.setSpacing(6)
+
+        self.stream_btn = IconButton("play_circle", "Play / Stream Now", color=p.accent)
+        self.stream_btn.clicked.connect(self._on_stream_clicked)
+        actions.addWidget(self.stream_btn)
 
         self.primary_action_btn = IconButton("pause", "Pause", color=p.text)
         self.primary_action_btn.clicked.connect(self._on_primary_action)
@@ -134,6 +215,7 @@ class DownloadRowWidget(QFrame):
         self.icon_label.setStyleSheet(
             f"background-color: {p.input_bg}; border-radius: 8px;"
         )
+        self.stream_btn.set_icon_color(p.accent)
         self.open_file_btn.set_icon_color(p.accent)
         self.show_folder_btn.set_icon_color(p.text)
         self.remove_btn.set_icon_color(p.text_secondary)
@@ -146,8 +228,8 @@ class DownloadRowWidget(QFrame):
             if not px.isNull():
                 self.icon_label.setPixmap(
                     px.scaled(
-                        44,
-                        44,
+                        46,
+                        46,
                         Qt.AspectRatioMode.KeepAspectRatioByExpanding,
                         Qt.TransformationMode.SmoothTransformation,
                     )
@@ -156,14 +238,48 @@ class DownloadRowWidget(QFrame):
         icon_key = media_type_icon_name(self.task.media_type)
         self.icon_label.setPixmap(get_icon(icon_key, color=p.accent, size=22).pixmap(22, 22))
 
+    def _apply_elided_texts(self) -> None:
+        name_width = max(140, self.name_label.width() - 4)
+        elided_name = self.name_label.fontMetrics().elidedText(
+            self._full_name, Qt.TextElideMode.ElideRight, name_width
+        )
+        self.name_label.setText(elided_name)
+        self.name_label.setToolTip(self._full_name)
+
+        metrics_width = max(180, self.metrics_label.width() - 4)
+        mode = (
+            Qt.TextElideMode.ElideMiddle
+            if self.task.status == DownloadStatus.COMPLETED
+            else Qt.TextElideMode.ElideRight
+        )
+        elided_metrics = self.metrics_label.fontMetrics().elidedText(
+            self._full_metrics, mode, metrics_width
+        )
+        self.metrics_label.setText(elided_metrics)
+        if self.task.status == DownloadStatus.FAILED and self._raw_error:
+            self.metrics_label.setToolTip(self._raw_error)
+        else:
+            self.metrics_label.setToolTip(self._full_metrics)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._apply_elided_texts()
+
     def update_task(self, task: DownloadTask) -> None:
         self.task = task
         p = get_palette(self._theme_name)
 
         self._refresh_icon()
-        self.name_label.setText(task.file_name)
+        self._full_name = task.file_name
         self.chat_label.setText(task.chat_title)
         self.progress_bar.setValue(task.progress_percent)
+
+        # Apply semantic status property to progress bar and repolish cleanly
+        status_key = task.status.value.lower()
+        if self.progress_bar.property("status") != status_key:
+            self.progress_bar.setProperty("status", status_key)
+            self.progress_bar.style().unpolish(self.progress_bar)
+            self.progress_bar.style().polish(self.progress_bar)
 
         status_styles = {
             DownloadStatus.DOWNLOADING: ("Downloading", p.nav_active_bg, p.accent),
@@ -187,12 +303,21 @@ class DownloadRowWidget(QFrame):
         self.status_pill.setText(pill_text)
         self.status_pill.apply_colors(bg, fg)
 
-        # Build metrics line
+        self._raw_error = task.error_message
+        self._friendly_error = ""
+        show_details = False
+
         if task.status == DownloadStatus.COMPLETED:
-            metrics = f"{format_bytes(task.total_size)}  •  Saved to {Path(task.final_path or task.save_dir).parent}"
+            saved_dir = str(Path(task.final_path or task.save_dir).parent)
+            self._full_metrics = f"{format_bytes(task.total_size)}  •  Saved to {saved_dir}"
         elif task.status == DownloadStatus.FAILED:
-            err = task.error_message or "Download failed"
-            metrics = f"{format_bytes(task.downloaded_bytes)} / {format_bytes(task.total_size)}  •  {err}"
+            friendly, raw = format_friendly_error(task.error_message)
+            self._friendly_error = friendly
+            self._raw_error = raw
+            self._full_metrics = (
+                f"{format_bytes(task.downloaded_bytes)} / {format_bytes(task.total_size)}  •  {friendly}"
+            )
+            show_details = bool(raw)
         elif task.status == DownloadStatus.DOWNLOADING:
             parts = [
                 f"{format_bytes(task.downloaded_bytes)} / {format_bytes(task.total_size)}",
@@ -202,20 +327,32 @@ class DownloadRowWidget(QFrame):
             ]
             if task.rate_limit_note:
                 parts.append(task.rate_limit_note)
-            metrics = "  •  ".join(parts)
+            self._full_metrics = "  •  ".join(parts)
         elif task.status == DownloadStatus.PAUSED:
-            metrics = (
+            self._full_metrics = (
                 f"{format_bytes(task.downloaded_bytes)} / {format_bytes(task.total_size)}  •  "
                 f"{task.progress_percent}% saved"
             )
         else:
-            metrics = f"{format_bytes(task.total_size)}  •  Waiting in queue"
+            self._full_metrics = f"{format_bytes(task.total_size)}  •  Waiting in queue"
 
-        self.metrics_label.setText(metrics)
+        self.details_btn.setVisible(show_details)
+        self._apply_elided_texts()
 
-        # Toggle buttons based on state
         is_completed = task.status == DownloadStatus.COMPLETED
-        self.open_file_btn.setVisible(is_completed)
+        streamable = is_streamable_media(task.media_type, task.file_name)
+        can_stream = streamable and task.status in (
+            DownloadStatus.DOWNLOADING,
+            DownloadStatus.PAUSED,
+            DownloadStatus.QUEUED,
+            DownloadStatus.COMPLETED,
+        )
+        self.stream_btn.setVisible(can_stream)
+        self.stream_btn.setToolTip(
+            "Play completed media" if is_completed else "Play / Stream while downloading"
+        )
+
+        self.open_file_btn.setVisible(is_completed and not can_stream)
         self.show_folder_btn.setVisible(is_completed)
         self.primary_action_btn.setVisible(not is_completed)
 
@@ -228,6 +365,21 @@ class DownloadRowWidget(QFrame):
         else:
             self.primary_action_btn.set_icon_name("play", p.accent)
             self.primary_action_btn.setToolTip("Resume download")
+
+    def _open_error_details(self) -> None:
+        dlg = ErrorDetailsDialog(
+            self.task.file_name,
+            self._friendly_error or "Download failed",
+            self._raw_error,
+            parent=self,
+        )
+        dlg.exec()
+
+    def _on_stream_clicked(self) -> None:
+        if self.task.status == DownloadStatus.COMPLETED:
+            self._on_open_file()
+        else:
+            self.stream_requested.emit(self.task.id)
 
     def _on_primary_action(self) -> None:
         if self.task.status in (DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED):
@@ -265,6 +417,16 @@ class DownloadRowWidget(QFrame):
 
     def _open_context_menu(self, pos) -> None:
         menu = QMenu(self)
+        if is_streamable_media(self.task.media_type, self.task.file_name) and self.task.status in (
+            DownloadStatus.DOWNLOADING,
+            DownloadStatus.PAUSED,
+            DownloadStatus.QUEUED,
+            DownloadStatus.COMPLETED,
+        ):
+            act_play = QAction("Play / Stream Now", self)
+            act_play.triggered.connect(self._on_stream_clicked)
+            menu.addAction(act_play)
+
         if self.task.status == DownloadStatus.COMPLETED:
             act_open = QAction("Open File", self)
             act_open.triggered.connect(self._on_open_file)
@@ -273,6 +435,12 @@ class DownloadRowWidget(QFrame):
             act_folder = QAction("Show in Folder", self)
             act_folder.triggered.connect(self._on_show_in_folder)
             menu.addAction(act_folder)
+            menu.addSeparator()
+
+        if self.task.status == DownloadStatus.FAILED and self._raw_error:
+            act_err = QAction("View Error Details", self)
+            act_err.triggered.connect(self._open_error_details)
+            menu.addAction(act_err)
             menu.addSeparator()
 
         if self.task.source_url:
@@ -309,7 +477,7 @@ class DownloadRowWidget(QFrame):
 
 
 class DownloadsWidget(QWidget):
-    """Unified Downloads view with filter chips and bulk controls."""
+    """Unified Downloads view with filter chips, Play-While-Downloading, and bulk controls."""
 
     active_count_changed = Signal(int)
     toast_requested = Signal(str, str)
@@ -318,6 +486,8 @@ class DownloadsWidget(QWidget):
         self,
         download_manager: DownloadManager,
         store: DownloadStore,
+        config_manager: ConfigManager,
+        stream_server: LocalStreamServer,
         *,
         theme_name: str = "dark",
         parent: Optional[QWidget] = None,
@@ -325,8 +495,10 @@ class DownloadsWidget(QWidget):
         super().__init__(parent)
         self.download_manager = download_manager
         self.store = store
+        self.config_manager = config_manager
+        self.stream_server = stream_server
         self._theme_name = theme_name
-        self._filter_mode = "all"  # all | active | completed | failed
+        self._filter_mode = "all"
         self._rows: dict[int, DownloadRowWidget] = {}
 
         self._build_ui()
@@ -337,7 +509,6 @@ class DownloadsWidget(QWidget):
         root.setContentsMargins(24, 22, 24, 20)
         root.setSpacing(14)
 
-        # Header + bulk controls
         header = QHBoxLayout()
         title = QLabel("Downloads")
         title.setObjectName("TitleLabel")
@@ -360,7 +531,6 @@ class DownloadsWidget(QWidget):
         header.addWidget(clear_btn)
         root.addLayout(header)
 
-        # Filter chips row
         chips_row = QHBoxLayout()
         chips_row.setSpacing(8)
         self._filter_buttons: dict[str, QPushButton] = {}
@@ -380,7 +550,6 @@ class DownloadsWidget(QWidget):
         chips_row.addStretch(1)
         root.addLayout(chips_row)
 
-        # Scroll area
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -456,12 +625,45 @@ class DownloadsWidget(QWidget):
         row.resume_requested.connect(
             lambda did: asyncio.create_task(self.download_manager.resume_download(did))
         )
+        row.stream_requested.connect(
+            lambda did: asyncio.create_task(self._start_streaming(did))
+        )
         row.remove_requested.connect(self._on_remove_row)
         row.toast_requested.connect(self.toast_requested.emit)
         self._rows[task.id] = row
-        # Insert at top (index 0, above empty_label and stretch)
         self.list_layout.insertWidget(0, row)
         return row
+
+    async def _start_streaming(self, download_id: int) -> None:
+        task = self.store.get_download(download_id)
+        if task is None:
+            return
+        if task.status == DownloadStatus.COMPLETED:
+            ok, err = open_file_in_os(task.final_path)
+            if not ok:
+                self.toast_requested.emit(err, "error")
+            return
+
+        if not self.stream_server.is_running:
+            await self.stream_server.start()
+
+        if task.status == DownloadStatus.PAUSED:
+            self.toast_requested.emit("Resuming download to stream...", "info")
+            await self.download_manager.resume_download(download_id)
+        elif task.downloaded_bytes == 0:
+            self.toast_requested.emit("Buffering start of video...", "info")
+
+        self.download_manager.activate_streaming_mode(download_id)
+        s_url = self.stream_server.stream_url(download_id, task.file_name)
+        w_url = self.stream_server.watch_url(download_id)
+        ok, msg, kind = launch_stream_in_player(
+            s_url,
+            w_url,
+            task.file_name,
+            custom_player_path=self.config_manager.settings.custom_player_path,
+        )
+        if msg:
+            self.toast_requested.emit(msg, kind if ok else "error")
 
     def on_task_updated(self, task: DownloadTask) -> None:
         row = self._rows.get(task.id)

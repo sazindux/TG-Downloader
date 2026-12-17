@@ -1,4 +1,4 @@
-"""IDM-style multi-connection 512KB chunk downloader with crash-safe SQLite resume."""
+"""IDM-style multi-connection 512KB chunk downloader with priority streaming & crash-safe resume."""
 
 from __future__ import annotations
 
@@ -9,14 +9,15 @@ import sys
 import threading
 import time
 from collections import deque
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
 from telethon.errors import (
-    AuthBytesInvalidError,
     FileMigrateError,
     FileReferenceExpiredError,
     FloodWaitError,
+    RPCError,
 )
 from telethon.tl.functions.upload import GetFileRequest
 
@@ -29,9 +30,13 @@ from app.constants import (
     PARALLEL_MIN_SIZE,
     PROGRESS_EMIT_INTERVAL,
     SPEED_WINDOW_SECONDS,
+    STREAM_HEAD_BYTES,
+    STREAM_READAHEAD_CHUNKS,
+    STREAM_TAIL_BYTES,
 )
 from app.core.dc_pool import DCConnectionPool
 from app.core.post_fetcher import PostFetcher
+from app.core.stream_server import scan_mp4_moov_location
 from app.core.tg_client import TGClientManager
 from app.db import DownloadStore, compute_total_chunks
 from app.models import DownloadStatus, DownloadTask, MediaItem
@@ -41,13 +46,13 @@ logger = logging.getLogger(__name__)
 
 TaskCallback = Callable[[DownloadTask], None]
 
+PRIORITY_DEMAND = 0
+PRIORITY_TAIL_MOOV = 1
+PRIORITY_NORMAL = 10
+
 
 class _OffsetFileWriter:
-    """Cross-platform random-access writer for `.part` files.
-
-    Uses `os.pwrite` on POSIX for lock-free offset writes, and a dedicated
-    threading.Lock around `seek()` + `write()` on Windows.
-    """
+    """Cross-platform random-access writer for `.part` files."""
 
     def __init__(self, path: Path, total_size: int) -> None:
         self.path = path
@@ -120,8 +125,73 @@ class _SpeedTracker:
         return self._window_bytes / span
 
 
+@dataclass
+class PriorityChunkScheduler:
+    """Thread-safe / asyncio-safe priority chunk queue with deduplication.
+
+    Supports dynamically promoting chunks to priority `0` (streaming head or
+    demand-driven byte ranges) or `1` (MP4 tail `moov`) without downloading
+    any chunk twice.
+    """
+
+    total_chunks: int
+    completed: set[int] = field(default_factory=set)
+    in_flight: set[int] = field(default_factory=set)
+    _queue: asyncio.PriorityQueue[tuple[int, int, int]] = field(
+        default_factory=asyncio.PriorityQueue
+    )
+    _seq: int = 0
+    _best_priority: dict[int, int] = field(default_factory=dict)
+
+    def seed_missing(self, missing_chunks: list[int], priority: int = PRIORITY_NORMAL) -> None:
+        for chunk_idx in missing_chunks:
+            if chunk_idx not in self.completed:
+                self.push(chunk_idx, priority)
+
+    def push(self, chunk_idx: int, priority: int) -> None:
+        if chunk_idx < 0 or chunk_idx >= self.total_chunks:
+            return
+        if chunk_idx in self.completed or chunk_idx in self.in_flight:
+            return
+        prev = self._best_priority.get(chunk_idx)
+        if prev is not None and prev <= priority:
+            return
+        self._best_priority[chunk_idx] = priority
+        self._seq += 1
+        self._queue.put_nowait((priority, chunk_idx, self._seq))
+
+    def promote_range(self, start_chunk: int, end_chunk: int, priority: int = PRIORITY_DEMAND) -> None:
+        lo = max(0, start_chunk)
+        hi = min(self.total_chunks - 1, end_chunk)
+        for idx in range(lo, hi + 1):
+            self.push(idx, priority)
+
+    def pop_nowait(self) -> Optional[int]:
+        """Pop the highest-priority uncompleted, non-in-flight chunk index, or None."""
+        while True:
+            try:
+                _prio, chunk_idx, _seq = self._queue.get_nowait()
+            except asyncio.QueueEmpty:
+                return None
+            if chunk_idx in self.completed or chunk_idx in self.in_flight:
+                continue
+            self.in_flight.add(chunk_idx)
+            return chunk_idx
+
+    def mark_done(self, chunk_idx: int) -> None:
+        self.in_flight.discard(chunk_idx)
+        self.completed.add(chunk_idx)
+        self._best_priority.pop(chunk_idx, None)
+
+    def requeue(self, chunk_idx: int, priority: int = PRIORITY_NORMAL) -> None:
+        self.in_flight.discard(chunk_idx)
+        if chunk_idx not in self.completed:
+            self._best_priority.pop(chunk_idx, None)
+            self.push(chunk_idx, priority)
+
+
 class DownloadManager:
-    """Coordinates parallel Telegram file downloads, queuing, pause/resume, and shutdown."""
+    """Coordinates parallel Telegram file downloads, priority streaming, pause/resume, and shutdown."""
 
     def __init__(
         self,
@@ -139,6 +209,10 @@ class DownloadManager:
 
         self._dc_pool: Optional[DCConnectionPool] = None
         self._active_tasks: dict[int, asyncio.Task[None]] = {}
+        self._schedulers: dict[int, PriorityChunkScheduler] = {}
+        self._streaming_ids: set[int] = set()
+        self._moov_scanned: set[int] = set()
+        self._chunk_conditions: dict[int, asyncio.Condition] = {}
         self._live_media: dict[int, MediaItem] = {}
         self._thumbs: dict[int, str] = {}
         self._pause_flags: set[int] = set()
@@ -168,6 +242,87 @@ class DownloadManager:
             for t in self.store.list_downloads()
             if t.status in (DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED)
         )
+
+    # --- StreamProvider interface for LocalStreamServer ---
+
+    def get_stream_task(self, download_id: int) -> Optional[DownloadTask]:
+        return self.store.get_download(download_id)
+
+    def get_completed_chunks_snapshot(self, download_id: int) -> set[int]:
+        sched = self._schedulers.get(download_id)
+        if sched is not None:
+            return set(sched.completed)
+        return self.store.get_completed_chunks(download_id)
+
+    def get_chunk_condition(self, download_id: int) -> asyncio.Condition:
+        cond = self._chunk_conditions.get(download_id)
+        if cond is None:
+            cond = asyncio.Condition()
+            self._chunk_conditions[download_id] = cond
+        return cond
+
+    async def _notify_stream_waiters(self, download_id: int) -> None:
+        cond = self._chunk_conditions.get(download_id)
+        if cond is not None:
+            async with cond:
+                cond.notify_all()
+
+    def activate_streaming_mode(self, download_id: int) -> None:
+        """Promote head chunks (and MP4 tail if moov is at end) for immediate playback."""
+        self._streaming_ids.add(download_id)
+        task = self.store.get_download(download_id)
+        sched = self._schedulers.get(download_id)
+        if task is None or sched is None:
+            return
+        chunk_size = task.chunk_size or CHUNK_SIZE
+        head_chunks = max(1, (STREAM_HEAD_BYTES + chunk_size - 1) // chunk_size)
+        sched.promote_range(0, head_chunks - 1, priority=PRIORITY_DEMAND)
+        self._maybe_promote_mp4_tail(task, sched)
+
+    def prioritize_byte_range(
+        self, download_id: int, start_byte: int, end_byte: int
+    ) -> None:
+        """Bump chunks covering [start_byte..end_byte] plus read-ahead to priority 0."""
+        self._streaming_ids.add(download_id)
+        task = self.store.get_download(download_id)
+        sched = self._schedulers.get(download_id)
+        if task is None or sched is None:
+            return
+        chunk_size = task.chunk_size or CHUNK_SIZE
+        c_start = max(0, start_byte // chunk_size)
+        c_end = max(c_start, end_byte // chunk_size) + STREAM_READAHEAD_CHUNKS
+        sched.promote_range(c_start, c_end, priority=PRIORITY_DEMAND)
+
+    def _maybe_promote_mp4_tail(
+        self, task: DownloadTask, sched: PriorityChunkScheduler
+    ) -> None:
+        """If chunk 0 is complete on an MP4/MOV file and moov isn't at the front, promote tail."""
+        if task.id in self._moov_scanned or 0 not in sched.completed:
+            return
+        part_path = Path(task.temp_path)
+        if not part_path.exists():
+            return
+        try:
+            with open(part_path, "rb") as fp:
+                head = fp.read(min(task.chunk_size or CHUNK_SIZE, 524_288))
+        except OSError:
+            return
+
+        self._moov_scanned.add(task.id)
+        placement = scan_mp4_moov_location(head, task.file_name)
+        if placement == "tail_needed" and task.total_chunks > 2:
+            chunk_size = task.chunk_size or CHUNK_SIZE
+            tail_count = max(2, (STREAM_TAIL_BYTES + chunk_size - 1) // chunk_size)
+            tail_start = max(1, task.total_chunks - tail_count)
+            logger.info(
+                "MP4 moov not at front for download %s; promoting tail chunks %d..%d",
+                task.id,
+                tail_start,
+                task.total_chunks - 1,
+            )
+            sched.promote_range(tail_start, task.total_chunks - 1, priority=PRIORITY_TAIL_MOOV)
+
+    # --- Pool & Scheduling ---
 
     def _ensure_dc_pool(self) -> DCConnectionPool:
         client = self.tg_manager.client
@@ -255,16 +410,28 @@ class DownloadManager:
                 updated = self.store.get_download(download_id)
                 if updated:
                     self._emit(updated)
+        await self._notify_stream_waiters(download_id)
 
     async def resume_download(self, download_id: int) -> None:
-        """Re-queue a paused or failed download so missing chunks resume."""
+        """Re-queue a paused, failed, or cancelled download cleanly."""
         task = self.store.get_download(download_id)
         if task is None:
             return
-        if task.status not in (DownloadStatus.PAUSED, DownloadStatus.FAILED, DownloadStatus.CANCELLED):
+        if task.status not in (
+            DownloadStatus.PAUSED,
+            DownloadStatus.FAILED,
+            DownloadStatus.CANCELLED,
+        ):
             return
         self._pause_flags.discard(download_id)
         self._cancel_flags.discard(download_id)
+        self._moov_scanned.discard(download_id)
+
+        # If .part disappeared or was empty for a failed/paused row, reset chunks cleanly
+        part_path = Path(task.temp_path) if task.temp_path else None
+        if task.completed_chunks > 0 and (part_path is None or not part_path.exists()):
+            self.store.reset_chunks(download_id)
+
         self.store.update_status(download_id, DownloadStatus.QUEUED, error_message="")
         updated = self.store.get_download(download_id)
         if updated:
@@ -279,11 +446,7 @@ class DownloadManager:
     async def resume_all(self) -> None:
         for task in reversed(self.store.list_downloads()):
             if task.status in (DownloadStatus.PAUSED, DownloadStatus.FAILED):
-                self.store.update_status(task.id, DownloadStatus.QUEUED, error_message="")
-                updated = self.store.get_download(task.id)
-                if updated:
-                    self._emit(updated)
-        await self._schedule_next()
+                await self.resume_download(task.id)
 
     async def remove_download(self, download_id: int, *, delete_files: bool = False) -> None:
         """Cancel (if running), remove from SQLite, and optionally delete .part / final file."""
@@ -302,11 +465,15 @@ class DownloadManager:
                 if candidate:
                     Path(candidate).unlink(missing_ok=True)
         elif task is not None and task.status != DownloadStatus.COMPLETED and task.temp_path:
-            # Remove orphaned .part when cancelling an incomplete task
             Path(task.temp_path).unlink(missing_ok=True)
 
         self._live_media.pop(download_id, None)
         self._thumbs.pop(download_id, None)
+        self._schedulers.pop(download_id, None)
+        self._streaming_ids.discard(download_id)
+        self._moov_scanned.discard(download_id)
+        await self._notify_stream_waiters(download_id)
+        self._chunk_conditions.pop(download_id, None)
         self.store.delete_download(download_id)
 
     async def shutdown(self) -> None:
@@ -323,6 +490,8 @@ class DownloadManager:
                 *(self._active_tasks[d] for d in active_ids if d in self._active_tasks),
                 return_exceptions=True,
             )
+        for did in list(self._chunk_conditions):
+            await self._notify_stream_waiters(did)
         self.store.recover_interrupted_downloads()
         await self.reset_pool()
 
@@ -350,7 +519,6 @@ class DownloadManager:
                     )
                 self._live_media[download_id] = media
 
-            # Sync exact file size if it wasn't known beforehand
             if media.file_size > 0 and task.total_size != media.file_size:
                 self.store.update_size_and_chunks(download_id, media.file_size, task.chunk_size)
                 task = self.store.get_download(download_id)
@@ -367,12 +535,21 @@ class DownloadManager:
             if use_parallel:
                 try:
                     await self._download_parallel(task, media)
-                except (AuthBytesInvalidError, PermissionError) as exc:
+                except asyncio.CancelledError:
+                    raise
+                except FloodWaitError:
+                    raise
+                except (RPCError, PermissionError, RuntimeError, OSError) as exc:
+                    # Resilience fallback: if parallel cross-DC initialization or transfer
+                    # still hits an unexpected RPC/auth error, fall back to main client
+                    # single-stream iter_download so the download succeeds instead of 0 B failure.
                     logger.warning(
-                        "Parallel DC export rejected (%s); falling back to single-stream download",
+                        "Parallel download %s hit error (%s); falling back to single-stream download",
+                        download_id,
                         exc,
                     )
-                    await self._download_single_stream(task, media)
+                    refreshed_task = self.store.get_download(download_id) or task
+                    await self._download_single_stream(refreshed_task, media)
             else:
                 await self._download_single_stream(task, media)
 
@@ -384,6 +561,7 @@ class DownloadManager:
                 updated = self.store.get_download(download_id)
                 if updated:
                     self._emit(updated)
+            await self._notify_stream_waiters(download_id)
             raise
         except Exception as exc:
             logger.exception("Download %s failed", download_id)
@@ -395,17 +573,18 @@ class DownloadManager:
             updated = self.store.get_download(download_id)
             if updated:
                 self._emit(updated)
+            await self._notify_stream_waiters(download_id)
         finally:
             self._active_tasks.pop(download_id, None)
+            self._schedulers.pop(download_id, None)
             if not self._shutting_down:
                 asyncio.create_task(self._schedule_next())
 
     async def _download_parallel(self, task: DownloadTask, media: MediaItem) -> None:
-        """IDM-style multi-connection 512KB chunk downloader using DCConnectionPool."""
+        """IDM-style multi-connection 512KB chunk downloader with PriorityQueue scheduling."""
         part_path = Path(task.temp_path)
         completed_set = self.store.get_completed_chunks(task.id)
 
-        # Sanity check on resume: if .part disappeared or was truncated unexpectedly, restart cleanly
         if completed_set and (not part_path.exists() or part_path.stat().st_size < task.total_size):
             logger.info("Part file missing or incomplete for download %s; resetting chunks", task.id)
             self.store.reset_chunks(task.id)
@@ -413,18 +592,23 @@ class DownloadManager:
 
         missing_chunks = self.store.get_missing_chunks(task.id)
         if not missing_chunks and part_path.exists() and part_path.stat().st_size == task.total_size:
-            self._finalize_download(task, part_path)
+            await self._finalize_download(task, part_path)
             return
 
-        queue: asyncio.Queue[int] = asyncio.Queue()
-        for chunk_idx in missing_chunks:
-            queue.put_nowait(chunk_idx)
+        sched = PriorityChunkScheduler(
+            total_chunks=task.total_chunks,
+            completed=set(completed_set),
+        )
+        sched.seed_missing(missing_chunks, priority=PRIORITY_NORMAL)
+        self._schedulers[task.id] = sched
+
+        if task.id in self._streaming_ids:
+            self.activate_streaming_mode(task.id)
 
         writer = _OffsetFileWriter(part_path, task.total_size)
         tracker = _SpeedTracker()
         pool = self._ensure_dc_pool()
 
-        # Shared mutable state across workers for this file
         state_lock = asyncio.Lock()
         current_dc = media.dc_id
         current_location = media.input_location
@@ -483,13 +667,13 @@ class DownloadManager:
         async def worker() -> None:
             nonlocal current_dc, rate_limit_note
             while True:
-                try:
-                    chunk_idx = queue.get_nowait()
-                except asyncio.QueueEmpty:
+                chunk_idx = sched.pop_nowait()
+                if chunk_idx is None:
                     return
 
                 offset = chunk_idx * task.chunk_size
                 attempt = 0
+                completed_ok = False
                 try:
                     while True:
                         pooled = None
@@ -511,6 +695,13 @@ class DownloadManager:
                             comp_chunks, dl_bytes = self.store.mark_chunk_completed(
                                 task.id, chunk_idx, len(data)
                             )
+                            sched.mark_done(chunk_idx)
+                            completed_ok = True
+
+                            if chunk_idx == 0 and task.id in self._streaming_ids:
+                                self._maybe_promote_mp4_tail(task, sched)
+
+                            await self._notify_stream_waiters(task.id)
                             maybe_emit(comp_chunks, dl_bytes)
                             break
 
@@ -561,7 +752,8 @@ class DownloadManager:
                             if pooled is not None:
                                 await pool.release(pooled)
                 finally:
-                    queue.task_done()
+                    if not completed_ok:
+                        sched.requeue(chunk_idx)
 
         worker_count = max(1, min(task.connections, len(missing_chunks)))
         workers = [asyncio.create_task(worker()) for _ in range(worker_count)]
@@ -577,7 +769,6 @@ class DownloadManager:
 
         writer.close()
 
-        # Verify completeness before atomic finalization
         remaining_chunks = self.store.get_missing_chunks(task.id)
         actual_size = part_path.stat().st_size if part_path.exists() else 0
         if remaining_chunks:
@@ -589,16 +780,28 @@ class DownloadManager:
                 f"Size verification failed: expected {task.total_size} bytes, got {actual_size}."
             )
 
-        self._finalize_download(task, part_path)
+        await self._finalize_download(task, part_path)
 
     async def _download_single_stream(self, task: DownloadTask, media: MediaItem) -> None:
-        """Fallback single-connection streaming download for small files or photos."""
+        """Single-connection streaming fallback via main TelegramClient with offset resume."""
         client = await self.tg_manager.ensure_connected()
         part_path = Path(task.temp_path)
         part_path.parent.mkdir(parents=True, exist_ok=True)
 
+        # Resume from contiguous completed prefix chunks if `.part` exists
+        chunk_size = task.chunk_size or CHUNK_SIZE
+        completed_set = self.store.get_completed_chunks(task.id)
+        prefix_chunks = 0
+        while prefix_chunks in completed_set:
+            prefix_chunks += 1
+
+        resume_offset = prefix_chunks * chunk_size
+        if resume_offset > 0 and (not part_path.exists() or part_path.stat().st_size < resume_offset):
+            resume_offset = 0
+            self.store.reset_chunks(task.id)
+
         tracker = _SpeedTracker()
-        downloaded = 0
+        downloaded = resume_offset
         last_emit = 0.0
         target_media = (
             media.telethon_message.media
@@ -606,15 +809,28 @@ class DownloadManager:
             else media.input_location
         )
 
-        with open(part_path, "wb") as fp:
-            async for chunk in client.iter_download(target_media, request_size=CHUNK_SIZE):
+        mode = "r+b" if (resume_offset > 0 and part_path.exists()) else "wb"
+        with open(part_path, mode) as fp:
+            if resume_offset > 0:
+                fp.seek(resume_offset)
+            async for chunk in client.iter_download(
+                target_media,
+                offset=resume_offset,
+                request_size=chunk_size,
+            ):
                 fp.write(chunk)
+                chunk_idx = downloaded // chunk_size
                 downloaded += len(chunk)
                 tracker.add(len(chunk))
+                if task.total_chunks > 0:
+                    self.store.mark_chunk_completed(task.id, chunk_idx, len(chunk))
+                else:
+                    self.store.update_progress_bytes(task.id, downloaded)
+                await self._notify_stream_waiters(task.id)
+
                 now = time.monotonic()
                 if (now - last_emit) >= PROGRESS_EMIT_INTERVAL:
                     last_emit = now
-                    self.store.update_progress_bytes(task.id, downloaded)
                     speed = tracker.speed_bps(now)
                     remaining = max(0, task.total_size - downloaded) if task.total_size > 0 else 0
                     eta = (remaining / speed) if (speed > 1.0 and task.total_size > 0) else None
@@ -631,8 +847,10 @@ class DownloadManager:
                         final_path=task.final_path,
                         total_size=max(task.total_size, downloaded),
                         downloaded_bytes=downloaded,
-                        chunk_size=task.chunk_size,
-                        total_chunks=max(1, compute_total_chunks(max(task.total_size, downloaded), task.chunk_size)),
+                        chunk_size=chunk_size,
+                        total_chunks=max(
+                            1, compute_total_chunks(max(task.total_size, downloaded), chunk_size)
+                        ),
                         completed_chunks=0,
                         connections=1,
                         status=DownloadStatus.DOWNLOADING,
@@ -642,10 +860,11 @@ class DownloadManager:
                         eta_seconds=eta,
                     )
                     self._emit(snapshot)
+            fp.truncate(downloaded)
 
-        self._finalize_download(task, part_path)
+        await self._finalize_download(task, part_path)
 
-    def _finalize_download(self, task: DownloadTask, part_path: Path) -> None:
+    async def _finalize_download(self, task: DownloadTask, part_path: Path) -> None:
         """Atomically move `.part` to its unique destination filename and mark COMPLETED."""
         dest_dir = Path(task.save_dir)
         dest_dir.mkdir(parents=True, exist_ok=True)
@@ -653,6 +872,7 @@ class DownloadManager:
         final_size = part_path.stat().st_size if part_path.exists() else task.total_size
         os.replace(part_path, final_path)
         self.store.mark_completed(task.id, str(final_path), final_size)
+        await self._notify_stream_waiters(task.id)
         completed_task = self.store.get_download(task.id)
         if completed_task is not None:
             self._emit(completed_task)

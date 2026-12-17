@@ -9,8 +9,7 @@ venv/
 # Secrets, sessions, and runtime data (never commit)
 app/build_config.py
 .env
-*.session
-*.session-journal
+*.session*
 TGDropData/
 Downloads/
 

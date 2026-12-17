@@ -58,6 +58,10 @@ SVG_ICONS: dict[str, str] = {
     "play": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
       <polygon points="6 4 20 12 6 20 6 4"/>
     </svg>""",
+    "play_circle": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="10"/>
+      <polygon points="10 8 16 12 10 16 10 8"/>
+    </svg>""",
     "refresh": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
       <polyline points="23 4 23 10 17 10"/>
       <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
@@ -80,6 +84,19 @@ SVG_ICONS: dict[str, str] = {
       <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
       <polyline points="15 3 21 3 21 9"/>
       <line x1="10" y1="14" x2="21" y2="3"/>
+    </svg>""",
+    "globe": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="10"/>
+      <line x1="2" y1="12" x2="22" y2="12"/>
+      <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
+    </svg>""",
+    "key": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/>
+    </svg>""",
+    "info": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="10"/>
+      <line x1="12" y1="16" x2="12" y2="12"/>
+      <line x1="12" y1="8" x2="12.01" y2="8"/>
     </svg>""",
     "shield": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
       <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
@@ -155,20 +172,37 @@ def media_type_icon_name(media_type: str) -> str:
 
 
 def render_svg_pixmap(svg_xml: str, size: int = 20) -> "QPixmap":
-    """Render an SVG string into a crisp high-DPI QPixmap."""
+    """Render an SVG string into a crisp high-DPI QPixmap matching screen DPR."""
     from PySide6.QtCore import QByteArray, Qt
-    from PySide6.QtGui import QPainter, QPixmap
+    from PySide6.QtGui import QGuiApplication, QPainter, QPixmap
     from PySide6.QtSvg import QSvgRenderer
 
+    app = QGuiApplication.instance()
+    screen_dpr = 2.0
+    if app is not None and app.primaryScreen() is not None:
+        screen_dpr = max(2.0, float(app.primaryScreen().devicePixelRatio()))
+    pixel_dim = max(1, int(round(size * screen_dpr)))
+
     renderer = QSvgRenderer(QByteArray(svg_xml.encode("utf-8")))
-    dpr = 2
-    px = QPixmap(size * dpr, size * dpr)
+    px = QPixmap(pixel_dim, pixel_dim)
     px.fill(Qt.GlobalColor.transparent)
     painter = QPainter(px)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     renderer.render(painter)
     painter.end()
-    px.setDevicePixelRatio(dpr)
+    px.setDevicePixelRatio(screen_dpr)
     return px
+
+
+def render_avatar_pixmap(initial: str, bg_color: str = "#2AABEE", size: int = 34) -> "QPixmap":
+    """Render a crisp circular user initial avatar badge via SVG."""
+    ch = (initial or "U").strip()[:1].upper()
+    svg = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
+      <circle cx="20" cy="20" r="19" fill="{bg_color}"/>
+      <text x="20" y="25.5" text-anchor="middle" fill="#FFFFFF"
+            font-family="Segoe UI, Inter, sans-serif" font-size="16" font-weight="700">{ch}</text>
+    </svg>"""
+    return render_svg_pixmap(svg, size=size)
 
 
 @lru_cache(maxsize=256)

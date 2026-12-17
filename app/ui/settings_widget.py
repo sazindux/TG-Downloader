@@ -1,4 +1,4 @@
-"""Settings tab: Downloads path, speed/engine, theme, network/proxy, API override, and account."""
+"""Settings tab: Downloads path, speed/engine, playback player, theme, network/proxy, API override, account."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import asyncio
 from typing import Optional
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -22,6 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.api_cred_parser import parse_api_credentials_text, validate_api_credentials
 from app.config import ConfigManager
 from app.constants import (
     MAX_CONCURRENT_FILES,
@@ -36,7 +38,7 @@ from app.core.tg_client import TGClientManager
 from app.models import UserAccountInfo
 from app.paths import AppPaths
 from app.ui.components import CollapsibleSection
-from app.utils import open_folder_in_os
+from app.utils import detect_media_player, open_folder_in_os
 
 
 class SettingsWidget(QWidget):
@@ -44,6 +46,7 @@ class SettingsWidget(QWidget):
 
     theme_changed = Signal(str)
     logged_out = Signal()
+    open_api_guide_requested = Signal()
     toast_requested = Signal(str, str)
 
     def __init__(
@@ -125,7 +128,32 @@ class SettingsWidget(QWidget):
         engine_card.layout().addLayout(eng_row)
         lay.addWidget(engine_card)
 
-        # 3. Appearance card
+        # 3. Playback card (Play While Downloading)
+        play_card = self._make_card("Playback (Stream While Downloading)")
+        self.detected_player_label = QLabel("")
+        self.detected_player_label.setObjectName("MutedLabel")
+        self.detected_player_label.setWordWrap(True)
+        play_card.layout().addWidget(self.detected_player_label)
+
+        p_row = QHBoxLayout()
+        self.player_path_input = QLineEdit()
+        self.player_path_input.setPlaceholderText("Auto-detect VLC / mpv / Browser (optional custom player path)")
+        self.player_path_input.setReadOnly(True)
+        p_row.addWidget(self.player_path_input, 1)
+
+        browse_player_btn = QPushButton("Browse")
+        browse_player_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        browse_player_btn.clicked.connect(self._browse_player_path)
+        p_row.addWidget(browse_player_btn)
+
+        clear_player_btn = QPushButton("Auto")
+        clear_player_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        clear_player_btn.clicked.connect(self._clear_player_path)
+        p_row.addWidget(clear_player_btn)
+        play_card.layout().addLayout(p_row)
+        lay.addWidget(play_card)
+
+        # 4. Appearance card
         theme_card = self._make_card("Appearance")
         t_row = QHBoxLayout()
         t_row.addWidget(QLabel("Interface Theme"))
@@ -138,7 +166,7 @@ class SettingsWidget(QWidget):
         theme_card.layout().addLayout(t_row)
         lay.addWidget(theme_card)
 
-        # 4. Network card (Direct MTProto + collapsed optional Proxy)
+        # 5. Network card (Direct MTProto + collapsed optional Proxy)
         net_card = self._make_card("Network")
         self.direct_checkbox = QCheckBox("Direct MTProto Connection (No Proxy)")
         self.direct_checkbox.stateChanged.connect(self._on_direct_toggled)
@@ -197,9 +225,9 @@ class SettingsWidget(QWidget):
         )
         lay.addWidget(self.proxy_section)
 
-        # 5. Advanced API Credentials override (collapsed by default)
+        # 6. Advanced API Credentials override (collapsed by default)
         self.api_section = CollapsibleSection(
-            "Advanced: Custom API Credentials",
+            "Advanced: API Credentials",
             "",
             theme_name=self.config_manager.settings.theme,
         )
@@ -209,26 +237,38 @@ class SettingsWidget(QWidget):
 
         api_row = QHBoxLayout()
         self.api_id_input = QLineEdit()
-        self.api_id_input.setPlaceholderText("Custom API ID (leave blank for default)")
+        self.api_id_input.setPlaceholderText("App api_id (numbers only)")
         self.api_hash_input = QLineEdit()
-        self.api_hash_input.setPlaceholderText("Custom API Hash")
+        self.api_hash_input.setPlaceholderText("App api_hash (32 hex chars)")
         api_row.addWidget(self.api_id_input, 1)
         api_row.addWidget(self.api_hash_input, 2)
         self.api_section.content_layout.addLayout(api_row)
 
         api_btns = QHBoxLayout()
+        paste_api_btn = QPushButton("Auto-fill from Clipboard")
+        paste_api_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        paste_api_btn.clicked.connect(self._autofill_api_from_clipboard)
+        api_btns.addWidget(paste_api_btn)
+
+        guide_btn = QPushButton("Open Setup Guide")
+        guide_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        guide_btn.clicked.connect(self.open_api_guide_requested.emit)
+        api_btns.addWidget(guide_btn)
+
         api_btns.addStretch(1)
-        clear_api_btn = QPushButton("Reset to Default")
+        clear_api_btn = QPushButton("Clear")
+        clear_api_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         clear_api_btn.clicked.connect(self._clear_custom_api)
-        save_api_btn = QPushButton("Save Override")
+        save_api_btn = QPushButton("Save Credentials")
         save_api_btn.setObjectName("PrimaryButton")
+        save_api_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         save_api_btn.clicked.connect(self._save_custom_api)
         api_btns.addWidget(clear_api_btn)
         api_btns.addWidget(save_api_btn)
         self.api_section.content_layout.addLayout(api_btns)
         lay.addWidget(self.api_section)
 
-        # 6. Account & Portable Data card
+        # 7. Account & Portable Data card
         acc_card = self._make_card("Account & Portable Data")
         self.account_label = QLabel("Signed in account: Loading...")
         acc_card.layout().addWidget(self.account_label)
@@ -297,6 +337,9 @@ class SettingsWidget(QWidget):
         self.conc_spin.setValue(s.max_concurrent_files)
         self.conc_spin.blockSignals(False)
 
+        self.player_path_input.setText(s.custom_player_path)
+        self._refresh_detected_player()
+
         self.theme_combo.blockSignals(True)
         idx = self.theme_combo.findData(s.theme)
         if idx >= 0:
@@ -318,6 +361,15 @@ class SettingsWidget(QWidget):
         self._refresh_api_source()
         self.set_account_info(self.tg_manager.account_info)
 
+    def _refresh_detected_player(self) -> None:
+        path, label = detect_media_player(self.config_manager.settings.custom_player_path)
+        if path:
+            self.detected_player_label.setText(f"Active stream player: {label} ({path})")
+        else:
+            self.detected_player_label.setText(
+                "Active stream player: Web browser fallback (install VLC or mpv for MKV/HEVC streaming)"
+            )
+
     def _refresh_api_source(self) -> None:
         creds = self.config_manager.resolve_credentials()
         self.api_source_label.setText(f"Active credential source: {creds.source}")
@@ -333,6 +385,27 @@ class SettingsWidget(QWidget):
             self.config_manager.save()
             self.dl_dir_input.setText(chosen)
             self.toast_requested.emit("Downloads folder updated", "success")
+
+    def _browse_player_path(self) -> None:
+        chosen, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select Media Player Executable",
+            self.player_path_input.text(),
+            "All Files (*)",
+        )
+        if chosen:
+            self.config_manager.settings.custom_player_path = chosen
+            self.config_manager.save()
+            self.player_path_input.setText(chosen)
+            self._refresh_detected_player()
+            self.toast_requested.emit("Custom stream player saved", "success")
+
+    def _clear_player_path(self) -> None:
+        self.config_manager.settings.custom_player_path = ""
+        self.config_manager.save()
+        self.player_path_input.clear()
+        self._refresh_detected_player()
+        self.toast_requested.emit("Stream player reset to auto-detect", "info")
 
     def _open_download_dir(self) -> None:
         ok, err = open_folder_in_os(self.config_manager.get_download_dir())
@@ -383,22 +456,40 @@ class SettingsWidget(QWidget):
         except Exception as exc:
             self.toast_requested.emit(f"Reconnect failed: {exc}", "error")
 
-    def _save_custom_api(self) -> None:
-        raw_id = self.api_id_input.text().strip()
-        raw_hash = self.api_hash_input.text().strip()
-        if not raw_id.isdigit() or int(raw_id) <= 0 or len(raw_hash) < 16:
-            self.toast_requested.emit("Enter a valid numeric API ID and API Hash.", "error")
+    def _autofill_api_from_clipboard(self) -> None:
+        text = (QGuiApplication.clipboard().text() or "").strip()
+        result = parse_api_credentials_text(text)
+        if result.is_bot_token:
+            self.toast_requested.emit(result.warning, "warning")
             return
-        self.config_manager.set_custom_credentials(int(raw_id), raw_hash)
+        if not result.found_any:
+            self.toast_requested.emit(
+                "Clipboard does not contain a valid api_id or 32-char api_hash.", "warning"
+            )
+            return
+        if result.api_id is not None:
+            self.api_id_input.setText(str(result.api_id))
+        if result.api_hash is not None:
+            self.api_hash_input.setText(result.api_hash)
+        self.toast_requested.emit("Detected credentials from clipboard", "success")
+
+    def _save_custom_api(self) -> None:
+        ok, err, api_id, api_hash = validate_api_credentials(
+            self.api_id_input.text(), self.api_hash_input.text()
+        )
+        if not ok:
+            self.toast_requested.emit(err, "error")
+            return
+        self.config_manager.set_custom_credentials(api_id, api_hash)
         self._refresh_api_source()
-        self.toast_requested.emit("Custom API override saved", "success")
+        self.toast_requested.emit("API credentials saved", "success")
 
     def _clear_custom_api(self) -> None:
         self.config_manager.clear_custom_credentials()
         self.api_id_input.clear()
         self.api_hash_input.clear()
         self._refresh_api_source()
-        self.toast_requested.emit("Cleared custom API override", "info")
+        self.toast_requested.emit("Cleared saved API credentials", "info")
 
     def _confirm_logout(self) -> None:
         reply = QMessageBox.question(

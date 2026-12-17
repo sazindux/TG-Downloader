@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 APP_NAME = "TGDrop"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 APP_ORG = "TGDrop"
 APP_DESCRIPTION = "Portable Cross-Platform Telegram Media Downloader"
 
@@ -28,6 +28,18 @@ CHUNK_TIMEOUT_SECONDS = 45.0
 MAX_CHUNK_RETRIES = 6
 MAX_FLOOD_WAIT_SECONDS = 300
 DC_IDLE_TIMEOUT_SECONDS = 120.0
+
+# Streaming / play-while-downloading parameters
+STREAM_HEAD_BYTES = 6 * 1024 * 1024  # First 6 MB prioritized for instant playback start
+STREAM_TAIL_BYTES = 6 * 1024 * 1024  # Last 6 MB prioritized when MP4 moov atom is at end
+STREAM_READAHEAD_CHUNKS = 3
+STREAM_SUBCHUNK_SIZE = 131_072  # 128 KB HTTP response streaming read size
+STREAM_CHUNK_WAIT_TIMEOUT = 45.0
+
+STREAMABLE_MEDIA_TYPES = frozenset({"video", "video_note", "animation", "audio", "voice"})
+STREAMABLE_VIDEO_EXTS = frozenset({".mp4", ".mkv", ".webm", ".mov", ".m4v", ".avi", ".ts", ".m2ts"})
+STREAMABLE_AUDIO_EXTS = frozenset({".mp3", ".m4a", ".flac", ".ogg", ".wav", ".opus", ".aac"})
+BROWSER_UNFRIENDLY_VIDEO_EXTS = frozenset({".mkv", ".avi", ".ts", ".m2ts"})
 
 # UI and cache throttling
 PROGRESS_EMIT_INTERVAL = 0.20  # 200 ms between UI progress signals
