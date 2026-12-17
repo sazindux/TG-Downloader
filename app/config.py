@@ -66,6 +66,7 @@ class AppSettings:
     custom_api_hash: str = ""
     custom_player_path: str = ""
     auto_clipboard_api: bool = True
+    reduce_motion: bool = False
 
     def proxy_config(self) -> ProxyConfig:
         return ProxyConfig(
@@ -104,6 +105,7 @@ class AppSettings:
         self.custom_api_hash = str(self.custom_api_hash or "").strip()
         self.custom_player_path = str(self.custom_player_path or "").strip()
         self.auto_clipboard_api = bool(self.auto_clipboard_api)
+        self.reduce_motion = bool(self.reduce_motion)
 
 
 @dataclass(frozen=True, slots=True)

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 APP_NAME = "TGDrop"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 APP_ORG = "TGDrop"
 APP_DESCRIPTION = "Portable Cross-Platform Telegram Media Downloader"
 

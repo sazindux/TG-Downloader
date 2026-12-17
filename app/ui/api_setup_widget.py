@@ -1,4 +1,11 @@
-"""Guided BYOK Telegram API Setup screen with EN / Sinhala toggle & privacy-scoped clipboard detect."""
+"""TGDrop v1.2.0 Guided BYOK API Setup screen.
+
+Calm centered floating card with animated EN / Sinhala segmented pill,
+numbered hairline guide steps, one-click copy chips with a subtle checkmark
+flash, privacy-scoped clipboard detection (identical to v1.1.0 semantics),
+inline validation with a BotFather token warning banner, and a top-right
+Sun / Moon theme toggle.
+"""
 
 from __future__ import annotations
 
@@ -8,8 +15,8 @@ from PySide6.QtCore import QEvent, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QHideEvent, QShowEvent
 from PySide6.QtWidgets import (
     QApplication,
-    QCheckBox,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -22,8 +29,9 @@ from PySide6.QtWidgets import (
 from app.api_cred_parser import parse_api_credentials_text, validate_api_credentials
 from app.config import ConfigManager
 from app.icons import get_app_logo_pixmap, get_icon
-from app.ui.components import IconButton, StatusPill
-from app.ui.theme import get_palette
+from app.ui.components import IconButton
+from app.ui.theme import get_tokens
+from app.ui.widgets import AnimatedToggle, ErrorBanner, SegmentedPill
 
 _GUIDE_TEXT = {
     "en": {
@@ -33,19 +41,17 @@ _GUIDE_TEXT = {
             "TGDrop is an unofficial tool using the Telegram API. "
             "Your API credentials and login session stay only on this device."
         ),
-        "step1": "1. Open my.telegram.org in your browser.",
+        "steps": [
+            "Open my.telegram.org in your browser.",
+            "Log in on the website with your phone number (+94...) and enter the "
+            "web login code sent inside your Telegram app (not SMS).",
+            "Open 'API development tools' and create an app using these values:",
+            "Copy App api_id and App api_hash - TGDrop detects and fills them automatically.",
+        ],
         "open_btn": "Open my.telegram.org",
-        "step2": (
-            "2. Log in on the website with your phone number (+94...) and enter the "
-            "web login code sent inside your Telegram app (not SMS)."
-        ),
-        "step3": "3. Open 'API development tools' and create an app using these values:",
         "tip": (
             "Tip: If the page shows ERROR, disable VPN or ad-blockers and avoid "
             "special characters in Short name."
-        ),
-        "step4": (
-            "4. Copy App api_id and App api_hash - TGDrop detects and fills them automatically."
         ),
         "data_note": (
             "Opening my.telegram.org uses a small amount of normal internet data once. "
@@ -53,6 +59,7 @@ _GUIDE_TEXT = {
         ),
         "auto_clip": "Auto-fill from clipboard",
         "save_btn": "Save & Continue",
+        "saved_note": "Saved locally on this device - never uploaded, never bundled.",
     },
     "si": {
         "title": "ඔබගේ නොමිලේ Telegram API Key සකසන්න",
@@ -61,19 +68,17 @@ _GUIDE_TEXT = {
             "TGDrop යනු Telegram API භාවිතා කරන නිල නොවන මෘදුකාංගයකි. "
             "ඔබගේ API දත්ත සහ login session මෙම පරිගණකයේ පමණක් සුරැකේ."
         ),
-        "step1": "1. ඔබගේ browser එකෙන් my.telegram.org විවෘත කරන්න.",
+        "steps": [
+            "ඔබගේ browser එකෙන් my.telegram.org විවෘත කරන්න.",
+            "ඔබගේ දුරකථන අංකය (+94...) යොදා, Telegram app එක තුළට ලැබෙන "
+            "web login code එක (SMS නොවේ) ඇතුළත් කර ලොග් වන්න.",
+            "'API development tools' වෙත ගොස් පහත අගයන් යොදා app එකක් සාදන්න:",
+            "App api_id සහ App api_hash copy කරන්න - TGDrop ඒවා ස්වයංක්‍රීයව හඳුනාගෙන පුරවනු ඇත.",
+        ],
         "open_btn": "my.telegram.org විවෘත කරන්න",
-        "step2": (
-            "2. ඔබගේ දුරකථන අංකය (+94...) යොදා, Telegram app එක තුළට ලැබෙන "
-            "web login code එක (SMS නොවේ) ඇතුළත් කර ලොග් වන්න."
-        ),
-        "step3": "3. 'API development tools' වෙත ගොස් පහත අගයන් යොදා app එකක් සාදන්න:",
         "tip": (
             "ඉඟිය: ERROR පණිවිඩයක් පෙන්වන්නේ නම් VPN හෝ ad-blocker අක්‍රිය කර, "
             "Short name සඳහා ඉංග්‍රීසි අකුරු සහ ඉලක්කම් පමණක් භාවිතා කරන්න."
-        ),
-        "step4": (
-            "4. App api_id සහ App api_hash copy කරන්න - TGDrop ඒවා ස්වයංක්‍රීයව හඳුනාගෙන පුරවනු ඇත."
         ),
         "data_note": (
             "my.telegram.org විවෘත කිරීමට එක් වරක් පමණක් සාමාන්‍ය data ස්වල්පයක් වැය වේ. "
@@ -81,6 +86,7 @@ _GUIDE_TEXT = {
         ),
         "auto_clip": "Clipboard වෙතින් ස්වයංක්‍රීයව පුරවන්න",
         "save_btn": "සුරකින්න සහ ඉදිරියට යන්න",
+        "saved_note": "මෙම පරිගණකයේ පමණක් සුරැකේ - කිසිදා upload නොකෙරේ.",
     },
 }
 
@@ -90,6 +96,7 @@ class ApiSetupWidget(QWidget):
 
     credentials_saved = Signal()
     cancelled = Signal()
+    theme_change_requested = Signal(str)
 
     def __init__(
         self,
@@ -111,192 +118,190 @@ class ApiSetupWidget(QWidget):
         self._apply_language("en")
         self._refresh_save_enabled()
 
+    # ------------------------------------------------------------------
+    # UI construction
+    # ------------------------------------------------------------------
     def _build_ui(self) -> None:
-        p = get_palette(self._theme_name)
-
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
-        outer.addWidget(scroll)
+        root.addWidget(scroll)
 
         host = QWidget()
         host_layout = QVBoxLayout(host)
         host_layout.setContentsMargins(24, 24, 24, 24)
-        host_layout.addStretch(1)
 
+        top_row = QHBoxLayout()
+        top_row.addStretch(1)
+        self.theme_btn = IconButton(
+            self._theme_icon_name(),
+            "Switch theme",
+            color=self._muted(),
+            fixed_size=36,
+            flat=True,
+        )
+        self.theme_btn.clicked.connect(self._toggle_theme)
+        top_row.addWidget(self.theme_btn)
+        host_layout.addLayout(top_row)
+
+        host_layout.addStretch(1)
         center = QHBoxLayout()
         center.addStretch(1)
 
         card = QFrame()
         card.setObjectName("Card")
-        card.setMaximumWidth(620)
-        card.setMinimumWidth(520)
+        card.setMaximumWidth(560)
+        card.setMinimumWidth(480)
         c_lay = QVBoxLayout(card)
-        c_lay.setContentsMargins(28, 24, 28, 24)
+        c_lay.setContentsMargins(28, 26, 28, 24)
         c_lay.setSpacing(14)
 
-        # Header row: logo + title + EN/Sinhala toggle
-        top_row = QHBoxLayout()
-        top_row.setSpacing(12)
+        # Header: logo + title
+        header_row = QHBoxLayout()
+        header_row.setSpacing(12)
         logo = QLabel()
-        logo.setPixmap(get_app_logo_pixmap(40))
-        top_row.addWidget(logo)
-
+        logo.setPixmap(get_app_logo_pixmap(36))
+        logo.setFixedHeight(42)
+        header_row.addWidget(logo, 0, Qt.AlignmentFlag.AlignVCenter)
         self.title_label = QLabel("")
         self.title_label.setObjectName("TitleLabel")
         self.title_label.setWordWrap(True)
-        top_row.addWidget(self.title_label, 1)
+        header_row.addWidget(self.title_label, 1)
 
-        self.lang_en_btn = QPushButton("EN")
-        self.lang_en_btn.setObjectName("FilterChip")
-        self.lang_en_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.lang_en_btn.clicked.connect(lambda: self._apply_language("en"))
-        top_row.addWidget(self.lang_en_btn)
-
-        self.lang_si_btn = QPushButton("සිංහල")
-        self.lang_si_btn.setObjectName("FilterChip")
-        self.lang_si_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.lang_si_btn.clicked.connect(lambda: self._apply_language("si"))
-        top_row.addWidget(self.lang_si_btn)
-        c_lay.addLayout(top_row)
+        # Animated EN | Sinhala segmented pill
+        self.lang_pill = SegmentedPill(
+            [("en", "EN"), ("si", "සිංහල")],
+            current="en",
+            theme_name=self._theme_name,
+        )
+        self.lang_pill.selection_changed.connect(self._apply_language)
+        header_row.addWidget(self.lang_pill)
+        c_lay.addLayout(header_row)
 
         self.subtitle_label = QLabel("")
         self.subtitle_label.setObjectName("MutedLabel")
         self.subtitle_label.setWordWrap(True)
         c_lay.addWidget(self.subtitle_label)
 
-        # 4-Step Guide sub-card
+        # 4-step guide sub-card with numbered hairline circles
         guide_card = QFrame()
         guide_card.setObjectName("SubCard")
         g_lay = QVBoxLayout(guide_card)
-        g_lay.setContentsMargins(16, 14, 16, 14)
-        g_lay.setSpacing(10)
+        g_lay.setContentsMargins(18, 16, 18, 16)
+        g_lay.setSpacing(12)
 
-        step1_row = QHBoxLayout()
-        self.step1_label = QLabel("")
-        self.step1_label.setWordWrap(True)
-        step1_row.addWidget(self.step1_label, 1)
+        self.step_labels: list[QLabel] = []
+        for idx in range(4):
+            row = QHBoxLayout()
+            row.setSpacing(10)
+            circle = QLabel(str(idx + 1))
+            circle.setObjectName("StepCircle")
+            circle.setFixedSize(22, 22)
+            circle.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            row.addWidget(circle, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        self.open_portal_btn = QPushButton("")
-        self.open_portal_btn.setObjectName("PrimaryButton")
-        self.open_portal_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.open_portal_btn.setIcon(get_icon("globe", color="#FFFFFF", size=15))
-        self.open_portal_btn.setIconSize(QSize(15, 15))
-        self.open_portal_btn.clicked.connect(
-            lambda: QDesktopServices.openUrl(QUrl("https://my.telegram.org/apps"))
-        )
-        step1_row.addWidget(self.open_portal_btn)
-        g_lay.addLayout(step1_row)
+            label = QLabel("")
+            label.setWordWrap(True)
+            label.setMinimumHeight(26)
+            self.step_labels.append(label)
+            row.addWidget(label, 1)
 
-        self.step2_label = QLabel("")
-        self.step2_label.setWordWrap(True)
-        g_lay.addWidget(self.step2_label)
+            if idx == 0:
+                self.open_portal_btn = QPushButton("")
+                self.open_portal_btn.setObjectName("PrimaryButton")
+                self.open_portal_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                self.open_portal_btn.setIcon(
+                    get_icon("globe", color=self._on_primary(), size=15)
+                )
+                self.open_portal_btn.setIconSize(QSize(15, 15))
+                self.open_portal_btn.clicked.connect(
+                    lambda: QDesktopServices.openUrl(QUrl("https://my.telegram.org/apps"))
+                )
+                row.addWidget(self.open_portal_btn)
 
-        self.step3_label = QLabel("")
-        self.step3_label.setWordWrap(True)
-        g_lay.addWidget(self.step3_label)
+            if idx == 2:
+                chips_col = QVBoxLayout()
+                chips_col.setSpacing(6)
+                chips_row = QHBoxLayout()
+                chips_row.setSpacing(8)
+                self.copy_title_btn = self._make_copy_chip("TGDrop Client")
+                self.copy_short_btn = self._make_copy_chip("tgdropapp")
+                chips_row.addWidget(self.copy_title_btn)
+                chips_row.addWidget(self.copy_short_btn)
+                chips_row.addStretch(1)
+                chips_col.addLayout(chips_row)
+                wrapper = QWidget()
+                wrapper_lay = QVBoxLayout(wrapper)
+                wrapper_lay.setContentsMargins(0, 0, 0, 0)
+                wrapper_lay.addLayout(chips_col)
+                row.addWidget(wrapper)
 
-        # One-click copy chips for App title & Short name
-        chips_row = QHBoxLayout()
-        chips_row.setSpacing(10)
-
-        self.copy_title_btn = QPushButton("App title: TGDrop Client")
-        self.copy_title_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.copy_title_btn.setIcon(get_icon("copy", color=p.text, size=14))
-        self.copy_title_btn.setIconSize(QSize(14, 14))
-        self.copy_title_btn.clicked.connect(
-            lambda: self._copy_preset("TGDrop Client", self.copy_title_btn, "App title: TGDrop Client")
-        )
-        chips_row.addWidget(self.copy_title_btn)
-
-        self.copy_short_btn = QPushButton("Short name: tgdropapp")
-        self.copy_short_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.copy_short_btn.setIcon(get_icon("copy", color=p.text, size=14))
-        self.copy_short_btn.setIconSize(QSize(14, 14))
-        self.copy_short_btn.clicked.connect(
-            lambda: self._copy_preset("tgdropapp", self.copy_short_btn, "Short name: tgdropapp")
-        )
-        chips_row.addWidget(self.copy_short_btn)
-        chips_row.addStretch(1)
-        g_lay.addLayout(chips_row)
+            g_lay.addLayout(row)
 
         self.tip_label = QLabel("")
         self.tip_label.setObjectName("WarningLabel")
         self.tip_label.setWordWrap(True)
         g_lay.addWidget(self.tip_label)
-
-        self.step4_label = QLabel("")
-        self.step4_label.setWordWrap(True)
-        g_lay.addWidget(self.step4_label)
-
         c_lay.addWidget(guide_card)
 
         # Auto-clipboard toggle + detected pill
         clip_row = QHBoxLayout()
-        self.auto_clip_cb = QCheckBox("")
-        self.auto_clip_cb.setChecked(self.config_manager.settings.auto_clipboard_api)
-        self.auto_clip_cb.stateChanged.connect(self._on_auto_clip_toggled)
-        clip_row.addWidget(self.auto_clip_cb)
+        self.auto_clip_toggle = AnimatedToggle(
+            theme_name=self._theme_name, checked=self.config_manager.settings.auto_clipboard_api
+        )
+        self.auto_clip_toggle.toggled.connect(self._on_auto_clip_toggled)
+        clip_row.addWidget(self.auto_clip_toggle)
+
+        self.auto_clip_label = QLabel("")
+        clip_row.addWidget(self.auto_clip_label)
         clip_row.addStretch(1)
 
-        self.detected_pill = StatusPill(
-            "Detected from clipboard",
-            bg_color="#183524" if self._theme_name == "dark" else "#E6F7EA",
-            fg_color=p.success,
+        self.detected_pill = StatusPillLocal(
+            "Detected from clipboard", theme_name=self._theme_name
         )
         self.detected_pill.setVisible(False)
         clip_row.addWidget(self.detected_pill)
         c_lay.addLayout(clip_row)
 
-        # API ID input row
-        c_lay.addWidget(QLabel("App api_id"))
-        id_row = QHBoxLayout()
-        id_row.setSpacing(6)
-        self.api_id_input = QLineEdit()
-        self.api_id_input.setPlaceholderText("e.g. 12345678")
-        if self.config_manager.settings.custom_api_id > 0:
-            self.api_id_input.setText(str(self.config_manager.settings.custom_api_id))
-        self.api_id_input.textChanged.connect(self._refresh_save_enabled)
-        self.api_id_input.returnPressed.connect(self._on_save)
-        id_row.addWidget(self.api_id_input, 1)
+        # API ID input with inline paste icon
+        c_lay.addWidget(self._field_label("App api_id"))
+        self.api_id_input = self._make_cred_input(
+            placeholder="e.g. 12345678",
+            initial=str(self.config_manager.settings.custom_api_id)
+            if self.config_manager.settings.custom_api_id > 0
+            else "",
+            paste_tip="Paste api_id (or combined block) from clipboard",
+            paste_target="id",
+        )
+        c_lay.addWidget(self.api_id_input)
 
-        self.paste_id_btn = IconButton("paste", "Paste api_id (or combined block) from clipboard", color=p.text_secondary)
-        self.paste_id_btn.clicked.connect(lambda: self._paste_explicit(target="id"))
-        id_row.addWidget(self.paste_id_btn)
-        c_lay.addLayout(id_row)
+        # API Hash input with inline paste icon
+        c_lay.addWidget(self._field_label("App api_hash"))
+        self.api_hash_input = self._make_cred_input(
+            placeholder="32-character hexadecimal string",
+            initial=self.config_manager.settings.custom_api_hash,
+            paste_tip="Paste api_hash (or combined block) from clipboard",
+            paste_target="hash",
+        )
+        c_lay.addWidget(self.api_hash_input)
 
-        # API Hash input row
-        c_lay.addWidget(QLabel("App api_hash"))
-        hash_row = QHBoxLayout()
-        hash_row.setSpacing(6)
-        self.api_hash_input = QLineEdit()
-        self.api_hash_input.setPlaceholderText("32-character hexadecimal string")
-        if self.config_manager.settings.custom_api_hash:
-            self.api_hash_input.setText(self.config_manager.settings.custom_api_hash)
-        self.api_hash_input.textChanged.connect(self._refresh_save_enabled)
-        self.api_hash_input.returnPressed.connect(self._on_save)
-        hash_row.addWidget(self.api_hash_input, 1)
+        # Inline warning / validation error banner
+        self.error_banner = ErrorBanner(theme_name=self._theme_name)
+        c_lay.addWidget(self.error_banner)
 
-        self.paste_hash_btn = IconButton("paste", "Paste api_hash (or combined block) from clipboard", color=p.text_secondary)
-        self.paste_hash_btn.clicked.connect(lambda: self._paste_explicit(target="hash"))
-        hash_row.addWidget(self.paste_hash_btn)
-        c_lay.addLayout(hash_row)
-
-        # Inline warning / validation error
-        self.error_label = QLabel("")
-        self.error_label.setObjectName("ErrorLabel")
-        self.error_label.setWordWrap(True)
-        self.error_label.setVisible(False)
-        c_lay.addWidget(self.error_label)
-
-        # Subtle data-usage note
+        # Subtle data-usage note + local-save disclosure
         self.data_note_label = QLabel("")
         self.data_note_label.setObjectName("MutedLabel")
         self.data_note_label.setWordWrap(True)
         c_lay.addWidget(self.data_note_label)
+
+        self.saved_note_label = QLabel("")
+        self.saved_note_label.setObjectName("MutedLabel")
+        self.saved_note_label.setWordWrap(True)
+        c_lay.addWidget(self.saved_note_label)
 
         # Action row
         btn_row = QHBoxLayout()
@@ -322,63 +327,154 @@ class ApiSetupWidget(QWidget):
 
         scroll.setWidget(host)
 
+    # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
+    def _muted(self) -> str:
+        return get_tokens(self._theme_name).text_secondary
+
+    def _on_primary(self) -> str:
+        return get_tokens(self._theme_name).primary_text
+
+    def _theme_icon_name(self) -> str:
+        return "sun" if self._theme_name == "dark" else "moon"
+
+    def _toggle_theme(self) -> None:
+        self.theme_change_requested.emit("light" if self._theme_name == "dark" else "dark")
+
+    def _field_label(self, text: str) -> QLabel:
+        lbl = QLabel(text)
+        lbl.setMinimumHeight(22)
+        return lbl
+
+    def _make_copy_chip(self, value: str) -> QPushButton:
+        chip = QPushButton(value)
+        chip.setObjectName("Chip")
+        chip.setCursor(Qt.CursorShape.PointingHandCursor)
+        chip.setMinimumHeight(30)
+        chip.clicked.connect(lambda: self._copy_preset(value, chip))
+        return chip
+
+    def _make_cred_input(self, *, placeholder: str, initial: str, paste_tip: str, paste_target: str):
+        """Crisp input with a paste IconButton inset inside the field."""
+
+        class _CredInput(QWidget):
+            def __init__(inner, parent_widget=None):
+                super().__init__(parent_widget)
+                inner.input = QLineEdit()
+                inner.input.setPlaceholderText(placeholder)
+                inner.input.setClearButtonEnabled(False)
+                if initial:
+                    inner.input.setText(initial)
+                inner.btn = IconButton(
+                    "paste", paste_tip, color=get_tokens(self._theme_name).text_secondary,
+                    fixed_size=34, flat=True,
+                )
+                grid = QGridLayout(inner)
+                grid.setContentsMargins(0, 0, 0, 0)
+                grid.addWidget(inner.input, 0, 0)
+                grid.addWidget(inner.btn, 0, 0,
+                               Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                inner.input.setStyleSheet("padding-right: 46px;")
+                inner.btn.clicked.connect(inner._paste)
+
+            def _paste(inner):
+                # Route through the outer widget's paste handler
+                outer_ref = getattr(inner, "outer", None)
+                if outer_ref is not None:
+                    outer_ref._paste_explicit(target=paste_target)
+
+            def text(inner) -> str:  # type: ignore[override]
+                return inner.input.text()
+
+            def setText(inner, value: str) -> None:  # noqa: N802
+                inner.input.setText(value)
+
+            def clear(inner) -> None:
+                inner.input.clear()
+
+            def textChanged(inner):  # noqa: N802
+                return inner.input.textChanged
+
+            def returnPressed(inner):  # noqa: N802
+                return inner.input.returnPressed
+
+        wrap = _CredInput()
+        wrap.outer = self
+        wrap.input.textChanged.connect(self._refresh_save_enabled)
+        wrap.input.returnPressed.connect(self._on_save)
+        wrap.set_btn_color = lambda color: wrap.btn.set_icon_color(color)
+        return wrap
+
+    def _copy_preset(self, value: str, chip: QPushButton) -> None:
+        self._last_clipboard_text = value
+        QGuiApplication.clipboard().setText(value)
+        original_text = chip.text()
+        chip.setText("Copied")
+        chip.setIcon(get_icon("check", color=self._ok_color(), size=14))
+        QTimer.singleShot(1400, lambda: self._restore_chip(chip, original_text))
+
+    def _ok_color(self) -> str:
+        return get_tokens(self._theme_name).success
+
+    def _restore_chip(self, chip: QPushButton, original_text: str) -> None:
+        chip.setText(original_text)
+        chip.setIcon(self._empty_icon())
+
+    def _empty_icon(self):
+        from PySide6.QtGui import QIcon
+
+        return QIcon()
+
+    # ------------------------------------------------------------------
+    # Public API
+    # ------------------------------------------------------------------
     def set_allow_cancel(self, allow: bool) -> None:
         self._allow_cancel = allow
         self.cancel_btn.setVisible(allow)
 
     def set_theme(self, theme_name: str) -> None:
         self._theme_name = theme_name
-        p = get_palette(theme_name)
-        self.copy_title_btn.setIcon(get_icon("copy", color=p.text, size=14))
-        self.copy_short_btn.setIcon(get_icon("copy", color=p.text, size=14))
-        self.paste_id_btn.set_icon_color(p.text_secondary)
-        self.paste_hash_btn.set_icon_color(p.text_secondary)
-        self.detected_pill.apply_colors(
-            "#183524" if theme_name == "dark" else "#E6F7EA",
-            p.success,
-        )
+        self.theme_btn.set_icon_name(self._theme_icon_name(), self._muted())
+        self.lang_pill.set_theme(theme_name)
+        self.open_portal_btn.setIcon(get_icon("globe", color=self._on_primary(), size=15))
+        self.api_id_input.set_btn_color(self._muted())
+        self.api_hash_input.set_btn_color(self._muted())
+        self.error_banner.set_theme(theme_name)
+        self.auto_clip_toggle.set_theme(theme_name)
+        self.detected_pill.set_theme(theme_name)
 
     def _apply_language(self, lang: str) -> None:
-        self._lang = lang if lang in _GUIDE_TEXT else "en"
+        lang = lang if lang in _GUIDE_TEXT else "en"
+        self._lang = lang
         copy = _GUIDE_TEXT[self._lang]
         self.title_label.setText(copy["title"])
         self.subtitle_label.setText(copy["subtitle"])
-        self.step1_label.setText(copy["step1"])
+        for idx, label in enumerate(self.step_labels):
+            label.setText(copy["steps"][idx])
         self.open_portal_btn.setText(copy["open_btn"])
-        self.step2_label.setText(copy["step2"])
-        self.step3_label.setText(copy["step3"])
         self.tip_label.setText(copy["tip"])
-        self.step4_label.setText(copy["step4"])
         self.data_note_label.setText(copy["data_note"])
-        self.auto_clip_cb.setText(copy["auto_clip"])
+        self.auto_clip_label.setText(copy["auto_clip"])
         self.save_btn.setText(copy["save_btn"])
+        self.saved_note_label.setText(copy["saved_note"])
 
-        for key, btn in (("en", self.lang_en_btn), ("si", self.lang_si_btn)):
-            btn.setProperty("active", key == self._lang)
-            btn.style().unpolish(btn)
-            btn.style().polish(btn)
-
-    def _copy_preset(self, value: str, btn: QPushButton, original_label: str) -> None:
-        self._last_clipboard_text = value
-        QGuiApplication.clipboard().setText(value)
-        btn.setText("Copied")
-        QTimer.singleShot(1400, lambda: btn.setText(original_label))
-
-    def _on_auto_clip_toggled(self) -> None:
-        self.config_manager.settings.auto_clipboard_api = self.auto_clip_cb.isChecked()
+    # ------------------------------------------------------------------
+    # Clipboard watcher (privacy-scoped: ONLY active while visible)
+    # ------------------------------------------------------------------
+    def _on_auto_clip_toggled(self, checked: bool) -> None:
+        self.config_manager.settings.auto_clipboard_api = bool(checked)
         self.config_manager.save()
-        if self.auto_clip_cb.isChecked() and self.isVisible():
+        if checked and self.isVisible():
             self._inspect_clipboard(overwrite=False)
 
-    # --- Privacy-scoped clipboard watcher (ONLY active while this widget is visible) ---
-
-    def showEvent(self, event: QShowEvent) -> None:
+    def showEvent(self, event: QShowEvent) -> None:  # noqa: N802 - Qt naming
         super().showEvent(event)
         self._connect_clipboard_watcher()
-        if self.auto_clip_cb.isChecked():
+        if self.auto_clip_toggle.isChecked():
             self._inspect_clipboard(overwrite=False)
 
-    def hideEvent(self, event: QHideEvent) -> None:
+    def hideEvent(self, event: QHideEvent) -> None:  # noqa: N802 - Qt naming
         self._disconnect_clipboard_watcher()
         super().hideEvent(event)
 
@@ -407,17 +503,17 @@ class ApiSetupWidget(QWidget):
             win.removeEventFilter(self)
         self._clipboard_connected = False
 
-    def eventFilter(self, watched, event) -> bool:
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt naming
         if (
             event.type() == QEvent.Type.WindowActivate
             and self.isVisible()
-            and self.auto_clip_cb.isChecked()
+            and self.auto_clip_toggle.isChecked()
         ):
             self._inspect_clipboard(overwrite=False)
         return super().eventFilter(watched, event)
 
     def _on_clipboard_changed(self) -> None:
-        if self.isVisible() and self.auto_clip_cb.isChecked():
+        if self.isVisible() and self.auto_clip_toggle.isChecked():
             self._inspect_clipboard(overwrite=False)
 
     def _paste_explicit(self, target: str) -> None:
@@ -457,27 +553,32 @@ class ApiSetupWidget(QWidget):
         if filled:
             self._clear_error()
             self.detected_pill.setVisible(True)
-            QTimer.singleShot(3000, lambda: self.detected_pill.setVisible(False))
+            self.detected_pill.raise_()
+            QTimer.singleShot(3000, self.detected_pill.hide)
             self._refresh_save_enabled()
         elif overwrite:
-            # Explicit paste clicked on unrecognized text: show helpful message
             self._show_error(
-                "Clipboard does not contain a valid Telegram api_id (numbers) or 32-character api_hash."
+                "Clipboard does not contain a valid Telegram api_id (numbers) "
+                "or 32-character api_hash."
             )
 
+    # ------------------------------------------------------------------
+    # Validation & save
+    # ------------------------------------------------------------------
     def _refresh_save_enabled(self) -> None:
         ok, _err, _id, _hash = validate_api_credentials(
             self.api_id_input.text(), self.api_hash_input.text()
         )
         self.save_btn.setEnabled(ok)
+        self.api_id_input.input.setProperty("invalid", "false")
+        self.api_id_input.input.style().unpolish(self.api_id_input.input)
+        self.api_id_input.input.style().polish(self.api_id_input.input)
 
     def _show_error(self, message: str) -> None:
-        self.error_label.setText(message)
-        self.error_label.setVisible(True)
+        self.error_banner.show_message(message)
 
     def _clear_error(self) -> None:
-        self.error_label.setText("")
-        self.error_label.setVisible(False)
+        self.error_banner.clear()
 
     def _on_save(self) -> None:
         ok, err, api_id, api_hash = validate_api_credentials(
@@ -489,3 +590,25 @@ class ApiSetupWidget(QWidget):
         self._clear_error()
         self.config_manager.set_custom_credentials(api_id, api_hash)
         self.credentials_saved.emit()
+
+
+class StatusPillLocal(QLabel):
+    """Subtle success pill for the clipboard-detected state."""
+
+    def __init__(self, text: str, *, theme_name: str = "dark",
+                 parent: Optional[QWidget] = None) -> None:
+        super().__init__(text, parent)
+        self._theme_name = theme_name
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.apply_theme_colors()
+
+    def apply_theme_colors(self) -> None:
+        t = get_tokens(self._theme_name)
+        self.setStyleSheet(
+            f"background-color: {t.success_soft}; color: {t.success}; "
+            "border-radius: 9px; padding: 3px 10px; font-size: 11px; font-weight: 600;"
+        )
+
+    def set_theme(self, theme_name: str) -> None:
+        self._theme_name = theme_name
+        self.apply_theme_colors()

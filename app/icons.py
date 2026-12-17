@@ -1,4 +1,10 @@
-"""Crisp inline SVG icon library rendered cleanly via QtSvg / QIcon (zero emojis)."""
+"""TGDrop v1.2.0 crisp vector icon system.
+
+Lucide-style geometric outlines (``viewBox="0 0 24 24"``, ``stroke-width``
+``1.6``, round caps/joins, ``fill="none"``) rendered via QtSvg with a
+DPR-aware in-memory cache so icons stay razor-sharp on Retina / 4K displays
+and never re-parse SVG during hover or repaint. Zero emojis.
+"""
 
 from __future__ import annotations
 
@@ -8,180 +14,132 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from PySide6.QtGui import QIcon, QPixmap
 
+# Minimal geometric logo mark: rounded-square tile with a clean download
+# glyph. No official Telegram branding.
 APP_LOGO_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <defs>
-    <linearGradient id="tgBg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#37B7F4"/>
-      <stop offset="100%" stop-color="#1E88C7"/>
-    </linearGradient>
-  </defs>
-  <rect x="4" y="4" width="56" height="56" rx="16" fill="url(#tgBg)"/>
-  <path d="M32 16v22m0 0l-9-9m9 9l9-9" fill="none" stroke="#FFFFFF" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M18 44h28" fill="none" stroke="#FFFFFF" stroke-width="4.5" stroke-linecap="round"/>
+  <rect x="4" y="4" width="56" height="56" rx="17" fill="#18181B"/>
+  <path d="M32 15.5v20m0 0l-8.5-8.5M32 35.5l8.5-8.5" fill="none" stroke="#FFFFFF"
+        stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M17.5 46.5h29" fill="none" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round"/>
 </svg>"""
 
-# Monochrome 24x24 Lucide-style stroke icons using {color} placeholder
+_LIGHT_LOGO_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <rect x="4" y="4" width="56" height="56" rx="17" fill="#111827"/>
+  <path d="M32 15.5v20m0 0l-8.5-8.5M32 35.5l8.5-8.5" fill="none" stroke="#FFFFFF"
+        stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M17.5 46.5h29" fill="none" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round"/>
+</svg>"""
+
+
+def _svg(body: str, stroke_width: float = 1.6) -> str:
+    return (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        f'stroke="{{color}}" stroke-width="{stroke_width}" '
+        'stroke-linecap="round" stroke-linejoin="round">' + body + "</svg>"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Canonical Lucide-style icon set (24x24 outlines)
+# ---------------------------------------------------------------------------
 SVG_ICONS: dict[str, str] = {
-    "link": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
-      <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
-    </svg>""",
-    "download": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-      <polyline points="7 10 12 15 17 10"/>
-      <line x1="12" y1="15" x2="12" y2="3"/>
-    </svg>""",
-    "settings": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <circle cx="12" cy="12" r="3"/>
-      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
-    </svg>""",
-    "paste": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <rect x="8" y="2" width="8" height="4" rx="1"/>
-      <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>
-    </svg>""",
-    "copy": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <rect x="9" y="9" width="13" height="13" rx="2"/>
-      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
-    </svg>""",
-    "save": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/>
-      <polyline points="17 21 17 13 7 13 7 21"/>
-      <polyline points="7 3 7 8 15 8"/>
-    </svg>""",
-    "check": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-      <polyline points="20 6 9 17 4 12"/>
-    </svg>""",
-    "pause": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-      <rect x="6" y="4" width="4" height="16" rx="1"/>
-      <rect x="14" y="4" width="4" height="16" rx="1"/>
-    </svg>""",
-    "play": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-      <polygon points="6 4 20 12 6 20 6 4"/>
-    </svg>""",
-    "play_circle": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <circle cx="12" cy="12" r="10"/>
-      <polygon points="10 8 16 12 10 16 10 8"/>
-    </svg>""",
-    "refresh": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <polyline points="23 4 23 10 17 10"/>
-      <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
-    </svg>""",
-    "trash": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <polyline points="3 6 5 6 21 6"/>
-      <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
-      <path d="M10 11v6"/>
-      <path d="M14 11v6"/>
-      <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>
-    </svg>""",
-    "close": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-      <line x1="18" y1="6" x2="6" y2="18"/>
-      <line x1="6" y1="6" x2="18" y2="18"/>
-    </svg>""",
-    "folder": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
-    </svg>""",
-    "external": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
-      <polyline points="15 3 21 3 21 9"/>
-      <line x1="10" y1="14" x2="21" y2="3"/>
-    </svg>""",
-    "globe": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <circle cx="12" cy="12" r="10"/>
-      <line x1="2" y1="12" x2="22" y2="12"/>
-      <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
-    </svg>""",
-    "key": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/>
-    </svg>""",
-    "info": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <circle cx="12" cy="12" r="10"/>
-      <line x1="12" y1="16" x2="12" y2="12"/>
-      <line x1="12" y1="8" x2="12.01" y2="8"/>
-    </svg>""",
-    "shield": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-    </svg>""",
-    "eye": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
-      <circle cx="12" cy="12" r="3"/>
-    </svg>""",
-    "eye_off": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/>
-      <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/>
-      <line x1="1" y1="1" x2="23" y2="23"/>
-    </svg>""",
-    "video": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <polygon points="23 7 16 12 23 17 23 7"/>
-      <rect x="1" y="5" width="15" height="14" rx="2"/>
-    </svg>""",
-    "photo": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <rect x="3" y="3" width="18" height="18" rx="2"/>
-      <circle cx="8.5" cy="8.5" r="1.5"/>
-      <polyline points="21 15 16 10 5 21"/>
-    </svg>""",
-    "audio": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M9 18V5l12-2v13"/>
-      <circle cx="6" cy="18" r="3"/>
-      <circle cx="18" cy="16" r="3"/>
-    </svg>""",
-    "document": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
-      <polyline points="14 2 14 8 20 8"/>
-      <line x1="16" y1="13" x2="8" y2="13"/>
-      <line x1="16" y1="17" x2="8" y2="17"/>
-    </svg>""",
-    "sticker": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M15.5 3H5a2 2 0 0 0-2 2v14c0 1.1.9 2 2 2h14a2 2 0 0 0 2-2V8.5L15.5 3z"/>
-      <path d="M15 3v6h6"/>
-    </svg>""",
-    "logout": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
-      <polyline points="16 17 21 12 16 7"/>
-      <line x1="21" y1="12" x2="9" y2="12"/>
-    </svg>""",
-    "chevron_down": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <polyline points="6 9 12 15 18 9"/>
-    </svg>""",
-    "chevron_right": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <polyline points="9 18 15 12 9 6"/>
-    </svg>""",
-    "alert": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <circle cx="12" cy="12" r="10"/>
-      <line x1="12" y1="8" x2="12" y2="12"/>
-      <line x1="12" y1="16" x2="12.01" y2="16"/>
-    </svg>""",
-    "search": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <circle cx="11" cy="11" r="8"/>
-      <line x1="21" y1="21" x2="16.65" y2="16.65"/>
-    </svg>""",
+    # App / navigation
+    "sun": _svg('<circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M4.3 4.3l1.6 1.6M18.1 18.1l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.3 19.7l1.6-1.6M18.1 5.9l1.6-1.6"/>'),
+    "moon": _svg('<path d="M20.6 13.6A8.4 8.4 0 0 1 10.4 3.4a8.4 8.4 0 1 0 10.2 10.2z"/>'),
+    "link": _svg('<path d="M10.2 13.2a4.4 4.4 0 0 0 6.3.2l2.6-2.6a4.4 4.4 0 0 0-6.2-6.2l-1.5 1.4"/><path d="M13.8 10.8a4.4 4.4 0 0 0-6.3-.2l-2.6 2.6a4.4 4.4 0 0 0 6.2 6.2l1.4-1.4"/>'),
+    "download": _svg('<path d="M20.5 15v3.5a1.8 1.8 0 0 1-1.8 1.8H5.3a1.8 1.8 0 0 1-1.8-1.8V15"/><path d="M7.2 10.4 12 15.2l4.8-4.8"/><path d="M12 15.2V3.7"/>'),
+    "settings": _svg('<circle cx="12" cy="12" r="3.2"/><path d="M19.2 14.8a1.7 1.7 0 0 0 .34 1.87l.06.06a2.05 2.05 0 1 1-2.9 2.9l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56v.17a2.05 2.05 0 1 1-4.1 0v-.09a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2.05 2.05 0 1 1-2.9-2.9l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.56-1.03h-.17a2.05 2.05 0 1 1 0-4.1h.09a1.7 1.7 0 0 0 1.56-1.11 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2.05 2.05 0 1 1 2.9-2.9l.06.06a1.7 1.7 0 0 0 1.87.34h.08a1.7 1.7 0 0 0 1.03-1.56v-.17a2.05 2.05 0 1 1 4.1 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2.05 2.05 0 1 1 2.9 2.9l-.06.06a1.7 1.7 0 0 0-.34 1.87v.08a1.7 1.7 0 0 0 1.56 1.03h.17a2.05 2.05 0 1 1 0 4.1h-.09a1.7 1.7 0 0 0-1.56 1.03z"/>'),
+    "sliders": _svg('<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1.5" y1="14" x2="6.5" y2="14"/><line x1="9.5" y1="8" x2="14.5" y2="8"/><line x1="17.5" y1="16" x2="22.5" y2="16"/>'),
+    "clock": _svg('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.2 1.9"/>'),
+    # Clipboard / edit
+    "clipboard": _svg('<rect x="8" y="2.8" width="8" height="4" rx="1.2"/><path d="M16 4.8h1.8a1.8 1.8 0 0 1 1.8 1.8v13a1.8 1.8 0 0 1-1.8 1.8H6.2a1.8 1.8 0 0 1-1.8-1.8v-13a1.8 1.8 0 0 1 1.8-1.8H8"/>'),
+    "paste": _svg('<rect x="8" y="2.8" width="8" height="4" rx="1.2"/><path d="M16 4.8h1.8a1.8 1.8 0 0 1 1.8 1.8v13a1.8 1.8 0 0 1-1.8 1.8H6.2a1.8 1.8 0 0 1-1.8-1.8v-13a1.8 1.8 0 0 1 1.8-1.8H8"/>'),
+    "copy": _svg('<rect x="9" y="9" width="12.2" height="12.2" rx="2.2"/><path d="M5.2 15H4.4A2.2 2.2 0 0 1 2.2 12.8V4.4A2.2 2.2 0 0 1 4.4 2.2h8.4A2.2 2.2 0 0 1 15 4.4v.8"/>'),
+    "check": _svg('<path d="M20 6.5 9.2 17.3 4 12.1"/>', stroke_width=2.0),
+    "x": _svg('<path d="M18 6 6 18M6 6l12 12"/>', stroke_width=1.9),
+    "close": _svg('<path d="M18 6 6 18M6 6l12 12"/>', stroke_width=1.9),
+    # Actions
+    "play": _svg('<path d="M7 4.8 19 12 7 19.2z"/>'),
+    "pause": _svg('<rect x="6.2" y="4.6" width="3.8" height="14.8" rx="1.1"/><rect x="14" y="4.6" width="3.8" height="14.8" rx="1.1"/>'),
+    "play_circle": _svg('<circle cx="12" cy="12" r="9"/><path d="M10.2 8.6 15.6 12l-5.4 3.4z"/>'),
+    "refresh": _svg('<path d="M20.8 4.2v5h-5"/><path d="M20.3 9.2a8.2 8.2 0 1 0 .6 4.6"/>'),
+    "folder": _svg('<path d="M21.5 18.5a1.8 1.8 0 0 1-1.8 1.8H4.3a1.8 1.8 0 0 1-1.8-1.8v-13a1.8 1.8 0 0 1 1.8-1.8h4.6l2 2.8h8.8a1.8 1.8 0 0 1 1.8 1.8z"/>'),
+    "external": _svg('<path d="M18 13.2v5.3a1.8 1.8 0 0 1-1.8 1.8H5.5a1.8 1.8 0 0 1-1.8-1.8V7.8A1.8 1.8 0 0 1 5.5 6h5.3"/><path d="M14.8 2.8H21v6.2"/><path d="M10.2 13.8 21 3"/>'),
+    "external-link": _svg('<path d="M18 13.2v5.3a1.8 1.8 0 0 1-1.8 1.8H5.5a1.8 1.8 0 0 1-1.8-1.8V7.8A1.8 1.8 0 0 1 5.5 6h5.3"/><path d="M14.8 2.8H21v6.2"/><path d="M10.2 13.8 21 3"/>'),
+    "trash": _svg('<path d="M3.5 6.2h17"/><path d="M18.6 6.2 17.7 19a1.9 1.9 0 0 1-1.9 1.8H8.2a1.9 1.9 0 0 1-1.9-1.8L5.4 6.2"/><path d="M9.8 10.4v6.2M14.2 10.4v6.2"/><path d="M9.2 6.2V4.4a1.6 1.6 0 0 1 1.6-1.6h2.4a1.6 1.6 0 0 1 1.6 1.6v1.8"/>'),
+    "eye": _svg('<path d="M2.2 12S5.8 5.4 12 5.4 21.8 12 21.8 12 18.2 18.6 12 18.6 2.2 12 2.2 12z"/><circle cx="12" cy="12" r="2.9"/>'),
+    "eye-off": _svg('<path d="M17.6 17.4A9.8 9.8 0 0 1 12 18.6C5.8 18.6 2.2 12 2.2 12a17.4 17.4 0 0 1 4.6-5.4"/><path d="M9.8 5.7A9.8 9.8 0 0 1 12 5.4c6.2 0 9.8 6.6 9.8 6.6a17.5 17.5 0 0 1-2.1 3"/><path d="M9.9 9.9a2.9 2.9 0 0 0 4.1 4.1"/><path d="M2.2 2.2l19.6 19.6"/>'),
+    # Media types
+    "file-text": _svg('<path d="M14 2.5H6.4A1.9 1.9 0 0 0 4.5 4.4v15.2a1.9 1.9 0 0 0 1.9 1.9h11.2a1.9 1.9 0 0 0 1.9-1.9V6z"/><path d="M14 2.5V6h3.5"/><path d="M8.6 13h6.8M8.6 16.6h6.8M8.6 9.4H11"/>'),
+    "save": _svg('<path d="M14 2.5H6.4A1.9 1.9 0 0 0 4.5 4.4v15.2a1.9 1.9 0 0 0 1.9 1.9h11.2a1.9 1.9 0 0 0 1.9-1.9V6z"/><path d="M14 2.5V6h3.5"/><path d="M8.6 13h6.8M8.6 16.6h6.8M8.6 9.4H11"/>'),
+    "image": _svg('<rect x="3" y="3" width="18" height="18" rx="2.4"/><circle cx="8.6" cy="8.6" r="1.7"/><path d="m21 15.4-4.6-4.6L5.2 21"/>'),
+    "photo": _svg('<rect x="3" y="3" width="18" height="18" rx="2.4"/><circle cx="8.6" cy="8.6" r="1.7"/><path d="m21 15.4-4.6-4.6L5.2 21"/>'),
+    "video": _svg('<path d="m22.2 7.4-5.8 3.3 5.8 3.3z"/><rect x="1.8" y="5.6" width="13.6" height="12.8" rx="2.2"/>'),
+    "music": _svg('<path d="M9 18.4V5.6l12-2v12.8"/><circle cx="6" cy="18.4" r="3"/><circle cx="18" cy="16.4" r="3"/>'),
+    "audio": _svg('<path d="M9 18.4V5.6l12-2v12.8"/><circle cx="6" cy="18.4" r="3"/><circle cx="18" cy="16.4" r="3"/>'),
+    "archive": _svg('<rect x="2.5" y="4" width="19" height="4.6" rx="1.2"/><path d="M4.4 8.6v10.2a1.8 1.8 0 0 0 1.8 1.8h11.6a1.8 1.8 0 0 0 1.8-1.8V8.6"/><path d="M10 13h4"/>'),
+    "file": _svg('<path d="M14 2.5H6.4A1.9 1.9 0 0 0 4.5 4.4v15.2a1.9 1.9 0 0 0 1.9 1.9h11.2a1.9 1.9 0 0 0 1.9-1.9V6z"/><path d="M14 2.5V6h3.5"/>'),
+    "document": _svg('<path d="M14 2.5H6.4A1.9 1.9 0 0 0 4.5 4.4v15.2a1.9 1.9 0 0 0 1.9 1.9h11.2a1.9 1.9 0 0 0 1.9-1.9V6z"/><path d="M14 2.5V6h3.5"/><path d="M8.6 13h6.8M8.6 16.6h6.8"/>'),
+    "sticker": _svg('<path d="M15.2 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8.8z"/><path d="M15.2 3v5.8H21"/>'),
+    # Meta / UI
+    "shield": _svg('<path d="M12 21.6s7.8-3.7 7.8-9.6V5l-7.8-3-7.8 3v7c0 5.9 7.8 9.6 7.8 9.6z"/>'),
+    "globe": _svg('<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14.5 14.5 0 0 1 3.8 9 14.5 14.5 0 0 1-3.8 9 14.5 14.5 0 0 1-3.8-9A14.5 14.5 0 0 1 12 3z"/>'),
+    "key": _svg('<circle cx="7.5" cy="15.6" r="4.6"/><path d="m10.8 12.3 8.6-8.6M15.8 7.2l3 3M18.4 4.6l1.9 1.9"/>'),
+    "chevron-right": _svg('<path d="m9.2 5.6 6.4 6.4-6.4 6.4"/>'),
+    "chevron-left": _svg('<path d="M14.8 5.6 8.4 12l6.4 6.4"/>'),
+    "chevron_down": _svg('<path d="m5.6 9.2 6.4 6.4 6.4-6.4"/>'),
+    "arrow-right": _svg('<path d="M4.5 12h15"/><path d="m13.2 5.6 6.4 6.4-6.4 6.4"/>'),
+    "arrow-up": _svg('<path d="M12 19.5v-15"/><path d="m5.6 10.8 6.4-6.4 6.4 6.4"/>'),
+    "layers": _svg('<path d="m12 2.6 9.5 5-9.5 5-9.5-5z"/><path d="m2.5 12.4 9.5 5 9.5-5"/><path d="m2.5 17 9.5 5 9.5-5"/>'),
+    "more-horizontal": _svg('<circle cx="5" cy="12" r="1.15" fill="{color}" stroke="none"/><circle cx="12" cy="12" r="1.15" fill="{color}" stroke="none"/><circle cx="19" cy="12" r="1.15" fill="{color}" stroke="none"/>'),
+    "info": _svg('<circle cx="12" cy="12" r="9"/><path d="M12 16.4v-5"/><path d="M12 8.1h.01"/>'),
+    "alert": _svg('<circle cx="12" cy="12" r="9"/><path d="M12 7.6V13"/><path d="M12 16.4h.01"/>'),
+    "alert-circle": _svg('<circle cx="12" cy="12" r="9"/><path d="M12 7.6V13"/><path d="M12 16.4h.01"/>'),
+    "log-out": _svg('<path d="M9 21H5.8A1.8 1.8 0 0 1 4 19.2V4.8A1.8 1.8 0 0 1 5.8 3H9"/><path d="m15.6 16.4 4.4-4.4-4.4-4.4"/><path d="M20 12H9.5"/>'),
+    "logout": _svg('<path d="M9 21H5.8A1.8 1.8 0 0 1 4 19.2V4.8A1.8 1.8 0 0 1 5.8 3H9"/><path d="m15.6 16.4 4.4-4.4-4.4-4.4"/><path d="M20 12H9.5"/>'),
+    "wifi": _svg('<path d="M2.4 9.3a14 14 0 0 1 19.2 0"/><path d="M5.6 12.7a9.6 9.6 0 0 1 12.8 0"/><path d="M8.8 15.9a5.2 5.2 0 0 1 6.4 0"/><path d="M12 19.2h.01"/>'),
+    "zap": _svg('<path d="M13.2 2.4 4 13.6h6.2L10.8 21.6 20 10.4h-6.2z"/>'),
+    "terminal": _svg('<path d="m4.5 17 5.4-5-5.4-5"/><path d="M12.5 19h7"/>'),
+    "search": _svg('<circle cx="11" cy="11" r="7.4"/><path d="m20.6 20.6-4.2-4.2"/>'),
+    "sparkles": _svg('<path d="M12 3.2 13.9 8.5 19.2 10.4 13.9 12.3 12 17.6 10.1 12.3 4.8 10.4 10.1 8.5z"/><path d="M18.6 16.2l.9 2.3 2.3.9-2.3.9-.9 2.3-.9-2.3-2.3-.9 2.3-.9z"/>'),
+}
+
+_MEDIA_ICON_MAP: dict[str, str] = {
+    "video": "video",
+    "video_note": "video",
+    "animation": "video",
+    "photo": "image",
+    "audio": "music",
+    "voice": "music",
+    "sticker": "sticker",
+    "document": "file-text",
+    "text": "file-text",
 }
 
 
 def media_type_icon_name(media_type: str) -> str:
     """Map normalized media_type strings to an icon key."""
-    mt = (media_type or "").lower()
-    if mt in ("video", "video_note", "animation"):
-        return "video"
-    if mt == "photo":
-        return "photo"
-    if mt in ("audio", "voice"):
-        return "audio"
-    if mt == "sticker":
-        return "sticker"
-    return "document"
+    return _MEDIA_ICON_MAP.get((media_type or "").lower(), "file-text")
 
 
-def render_svg_pixmap(svg_xml: str, size: int = 20) -> "QPixmap":
-    """Render an SVG string into a crisp high-DPI QPixmap matching screen DPR."""
-    from PySide6.QtCore import QByteArray, Qt
-    from PySide6.QtGui import QGuiApplication, QPainter, QPixmap
-    from PySide6.QtSvg import QSvgRenderer
+def _screen_dpr() -> float:
+    """Return a sane device pixel ratio (>= 2.0) for crisp icon rendering."""
+    from PySide6.QtGui import QGuiApplication
 
     app = QGuiApplication.instance()
-    screen_dpr = 2.0
     if app is not None and app.primaryScreen() is not None:
-        screen_dpr = max(2.0, float(app.primaryScreen().devicePixelRatio()))
-    pixel_dim = max(1, int(round(size * screen_dpr)))
+        return max(2.0, float(app.primaryScreen().devicePixelRatio()))
+    return 2.0
+
+
+def render_svg_pixmap(svg_xml: str, size: int = 20, dpr: float | None = None) -> "QPixmap":
+    """Render an SVG string into a crisp high-DPI QPixmap at logical size."""
+    from PySide6.QtCore import QByteArray, Qt
+    from PySide6.QtGui import QPainter, QPixmap
+    from PySide6.QtSvg import QSvgRenderer
+
+    ratio = _screen_dpr() if dpr is None else max(1.0, float(dpr))
+    pixel_dim = max(1, int(round(size * ratio)))
 
     renderer = QSvgRenderer(QByteArray(svg_xml.encode("utf-8")))
     px = QPixmap(pixel_dim, pixel_dim)
@@ -190,34 +148,60 @@ def render_svg_pixmap(svg_xml: str, size: int = 20) -> "QPixmap":
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     renderer.render(painter)
     painter.end()
-    px.setDevicePixelRatio(screen_dpr)
+    px.setDevicePixelRatio(ratio)
     return px
 
 
-def render_avatar_pixmap(initial: str, bg_color: str = "#2AABEE", size: int = 34) -> "QPixmap":
-    """Render a crisp circular user initial avatar badge via SVG."""
+def render_avatar_pixmap(initial: str, bg_color: str = "#111827", size: int = 34) -> "QPixmap":
+    """Render a crisp circular monochrome user-initial avatar badge."""
     ch = (initial or "U").strip()[:1].upper()
-    svg = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
-      <circle cx="20" cy="20" r="19" fill="{bg_color}"/>
-      <text x="20" y="25.5" text-anchor="middle" fill="#FFFFFF"
-            font-family="Segoe UI, Inter, sans-serif" font-size="16" font-weight="700">{ch}</text>
-    </svg>"""
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">'
+        f'<circle cx="20" cy="20" r="19.5" fill="{bg_color}"/>'
+        '<text x="20" y="26" text-anchor="middle" fill="#FFFFFF" '
+        'font-family="Segoe UI, SF Pro Text, Inter, sans-serif" font-size="16" '
+        f'font-weight="700">{ch}</text></svg>'
+    )
     return render_svg_pixmap(svg, size=size)
 
 
-@lru_cache(maxsize=256)
-def get_icon(name: str, color: str = "#F5F7FA", size: int = 20) -> "QIcon":
-    """Return a cached QIcon rendered from an inline SVG template."""
+def logo_svg_for_theme(theme_name: str) -> str:
+    """Return the app tile logo SVG suited to the theme (same ink mark)."""
+    return _LIGHT_LOGO_SVG if theme_name == "light" else APP_LOGO_SVG
+
+
+@lru_cache(maxsize=1024)
+def _render_icon_pixmap(name: str, color: str, size: int, dpr_key: float) -> "QPixmap":
+    template = SVG_ICONS.get(name, SVG_ICONS["file-text"])
+    svg_xml = template.format(color=color)
+    return render_svg_pixmap(svg_xml, size=size, dpr=dpr_key)
+
+
+def _current_dpr_key() -> float:
+    return round(_screen_dpr(), 2)
+
+
+def get_icon(name: str, color: str = "#F4F4F5", size: int = 20) -> "QIcon":
+    """Return a cached, DPR-aware QIcon rendered from the inline SVG library."""
     from PySide6.QtGui import QIcon
 
-    template = SVG_ICONS.get(name, SVG_ICONS["document"])
-    svg_xml = template.format(color=color)
-    return QIcon(render_svg_pixmap(svg_xml, size=size))
+    key_dpr = _current_dpr_key()
+    pixmap = _render_icon_pixmap(name, color, size, key_dpr)
+    icon = QIcon(pixmap)
+    # Provide an extra higher-resolution variant so Qt scales crisply on zoom.
+    if key_dpr < 4.0:
+        icon.addPixmap(_render_icon_pixmap(name, color, size, 4.0))
+    return icon
 
 
-@lru_cache(maxsize=16)
+def clear_icon_cache() -> None:
+    """Clear the in-memory icon pixmap cache (used by tests and DPR changes)."""
+    _render_icon_pixmap.cache_clear()
+
+
+@lru_cache(maxsize=32)
 def get_app_logo_pixmap(size: int = 36) -> "QPixmap":
-    """Return the TGDrop application logo rendered as a QPixmap."""
+    """Return the TGDrop minimal logo mark rendered as a QPixmap."""
     return render_svg_pixmap(APP_LOGO_SVG, size=size)
 
 

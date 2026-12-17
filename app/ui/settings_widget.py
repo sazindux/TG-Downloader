@@ -1,4 +1,9 @@
-"""Settings tab: Downloads path, speed/engine, playback player, theme, network/proxy, API override, account."""
+"""TGDrop v1.2.0 Settings tab: grouped hairline preference cards.
+
+Apple / Google style centered column: Appearance, Downloads & Engine,
+Playback, Network & Data Saver, API Credentials, and Account & Portable Data
+with themed confirm dialogs replacing native message boxes.
+"""
 
 from __future__ import annotations
 
@@ -8,14 +13,12 @@ from typing import Optional
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
-    QCheckBox,
     QComboBox,
     QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QPushButton,
     QScrollArea,
     QSpinBox,
@@ -37,7 +40,9 @@ from app.core.downloader import DownloadManager
 from app.core.tg_client import TGClientManager
 from app.models import UserAccountInfo
 from app.paths import AppPaths
-from app.ui.components import CollapsibleSection
+from app.ui.components import CollapsibleSection, IconButton, StatusPill
+from app.ui.theme import get_tokens
+from app.ui.widgets import AnimatedToggle, SegmentedPill, StyledConfirmDialog
 from app.utils import detect_media_player, open_folder_in_os
 
 
@@ -45,6 +50,7 @@ class SettingsWidget(QWidget):
     """Clean grouped Settings screen."""
 
     theme_changed = Signal(str)
+    motion_changed = Signal(bool)
     logged_out = Signal()
     open_api_guide_requested = Signal()
     toast_requested = Signal(str, str)
@@ -67,26 +73,73 @@ class SettingsWidget(QWidget):
         self._build_ui()
         self.load_from_settings()
 
+    # ------------------------------------------------------------------
+    # UI construction
+    # ------------------------------------------------------------------
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(24, 22, 24, 20)
-        root.setSpacing(14)
-
-        title = QLabel("Settings")
-        title.setObjectName("TitleLabel")
-        root.addWidget(title)
+        root.setContentsMargins(0, 0, 0, 0)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
+        root.addWidget(scroll)
 
         body = QWidget()
-        lay = QVBoxLayout(body)
-        lay.setContentsMargins(0, 0, 4, 0)
+        outer = QVBoxLayout(body)
+        outer.setContentsMargins(0, 0, 0, 0)
+
+        inner = QVBoxLayout()
+        inner.setContentsMargins(28, 20, 28, 18)
+        inner.setSpacing(14)
+        inner.addStretch(1)
+
+        centered = QWidget()
+        centered.setFixedWidth(680)
+        lay = QVBoxLayout(centered)
+        lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(14)
 
-        # 1. Downloads Folder card
-        dl_card = self._make_card("Downloads Folder")
+        title = QLabel("Settings")
+        title.setObjectName("TitleLabel")
+        lay.addWidget(title)
+        lay.addSpacing(4)
+
+        # 1. Appearance
+        appearance_card = self._make_card("Appearance")
+        theme_row = QHBoxLayout()
+        theme_row.addWidget(QLabel("Interface Theme"))
+        theme_row.addStretch(1)
+        self.theme_pill = SegmentedPill(
+            [(THEME_DARK, "Dark"), (THEME_LIGHT, "Light")],
+            current=self.config_manager.settings.theme,
+            theme_name=self.config_manager.settings.theme,
+        )
+        self.theme_pill.selection_changed.connect(self._on_theme_selected)
+        theme_row.addWidget(self.theme_pill)
+        appearance_card.layout().addLayout(theme_row)
+
+        motion_row = QHBoxLayout()
+        self.reduce_motion_toggle = AnimatedToggle(
+            theme_name=self.config_manager.settings.theme,
+            checked=self.config_manager.settings.reduce_motion,
+        )
+        self.reduce_motion_toggle.toggled.connect(self._on_motion_toggled)
+        motion_row.addWidget(self.reduce_motion_toggle)
+        motion_col = QVBoxLayout()
+        motion_col.setSpacing(1)
+        motion_lbl = QLabel("Reduce motion")
+        motion_col.addWidget(motion_lbl)
+        motion_sub = QLabel("Instant theme and page swaps without transitions.")
+        motion_sub.setObjectName("MutedLabel")
+        motion_sub.setWordWrap(True)
+        motion_col.addWidget(motion_sub)
+        motion_row.addLayout(motion_col, 1)
+        appearance_card.layout().addLayout(motion_row)
+        lay.addWidget(appearance_card)
+
+        # 2. Downloads & Engine
+        dl_card = self._make_card("Downloads & Engine")
         dl_row = QHBoxLayout()
         self.dl_dir_input = QLineEdit()
         self.dl_dir_input.setReadOnly(True)
@@ -102,10 +155,7 @@ class SettingsWidget(QWidget):
         open_dl_btn.clicked.connect(self._open_download_dir)
         dl_row.addWidget(open_dl_btn)
         dl_card.layout().addLayout(dl_row)
-        lay.addWidget(dl_card)
 
-        # 2. Speed & Engine card
-        engine_card = self._make_card("Speed & Engine")
         eng_row = QHBoxLayout()
         eng_row.setSpacing(16)
 
@@ -113,6 +163,8 @@ class SettingsWidget(QWidget):
         c_col.addWidget(QLabel("Connections per file (1-8)"))
         self.conn_spin = QSpinBox()
         self.conn_spin.setRange(MIN_CONNECTIONS, MAX_CONNECTIONS)
+        self.conn_spin.setFixedWidth(110)
+        self.conn_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.conn_spin.valueChanged.connect(self._save_engine_settings)
         c_col.addWidget(self.conn_spin)
         eng_row.addLayout(c_col, 1)
@@ -121,64 +173,66 @@ class SettingsWidget(QWidget):
         f_col.addWidget(QLabel("Max simultaneous downloads (1-3)"))
         self.conc_spin = QSpinBox()
         self.conc_spin.setRange(MIN_CONCURRENT_FILES, MAX_CONCURRENT_FILES)
+        self.conc_spin.setFixedWidth(110)
+        self.conc_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.conc_spin.valueChanged.connect(self._save_engine_settings)
         f_col.addWidget(self.conc_spin)
         eng_row.addLayout(f_col, 1)
+        dl_card.layout().addLayout(eng_row)
+        lay.addWidget(dl_card)
 
-        engine_card.layout().addLayout(eng_row)
-        lay.addWidget(engine_card)
+        # 3. Playback
+        play_card = self._make_card("Playback")
+        p_row = QHBoxLayout()
+        p_row.addWidget(QLabel("Stream player"))
+        p_row.addStretch(1)
+        self.player_combo = QComboBox()
+        self.player_combo.addItem("Auto-detect (recommended)", "")
+        self.player_combo.addItem("Custom player", "custom")
+        self.player_combo.setMinimumWidth(180)
+        self.player_combo.currentIndexChanged.connect(self._on_player_mode_changed)
+        p_row.addWidget(self.player_combo)
 
-        # 3. Playback card (Play While Downloading)
-        play_card = self._make_card("Playback (Stream While Downloading)")
+        self.browse_player_btn = QPushButton("Browse")
+        self.browse_player_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.browse_player_btn.clicked.connect(self._browse_player_path)
+        p_row.addWidget(self.browse_player_btn)
+        play_card.layout().addLayout(p_row)
+
+        self.player_path_input = QLineEdit()
+        self.player_path_input.setPlaceholderText("Custom player executable (VLC, mpv, ...)")
+        self.player_path_input.setReadOnly(True)
+        self.player_path_input.setVisible(False)
+        play_card.layout().addWidget(self.player_path_input)
+
         self.detected_player_label = QLabel("")
         self.detected_player_label.setObjectName("MutedLabel")
         self.detected_player_label.setWordWrap(True)
         play_card.layout().addWidget(self.detected_player_label)
-
-        p_row = QHBoxLayout()
-        self.player_path_input = QLineEdit()
-        self.player_path_input.setPlaceholderText("Auto-detect VLC / mpv / Browser (optional custom player path)")
-        self.player_path_input.setReadOnly(True)
-        p_row.addWidget(self.player_path_input, 1)
-
-        browse_player_btn = QPushButton("Browse")
-        browse_player_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        browse_player_btn.clicked.connect(self._browse_player_path)
-        p_row.addWidget(browse_player_btn)
-
-        clear_player_btn = QPushButton("Auto")
-        clear_player_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        clear_player_btn.clicked.connect(self._clear_player_path)
-        p_row.addWidget(clear_player_btn)
-        play_card.layout().addLayout(p_row)
         lay.addWidget(play_card)
 
-        # 4. Appearance card
-        theme_card = self._make_card("Appearance")
-        t_row = QHBoxLayout()
-        t_row.addWidget(QLabel("Interface Theme"))
-        t_row.addStretch(1)
-        self.theme_combo = QComboBox()
-        self.theme_combo.addItem("Telegram Dark", THEME_DARK)
-        self.theme_combo.addItem("Telegram Light", THEME_LIGHT)
-        self.theme_combo.currentIndexChanged.connect(self._on_theme_selected)
-        t_row.addWidget(self.theme_combo)
-        theme_card.layout().addLayout(t_row)
-        lay.addWidget(theme_card)
-
-        # 5. Network card (Direct MTProto + collapsed optional Proxy)
-        net_card = self._make_card("Network")
-        self.direct_checkbox = QCheckBox("Direct MTProto Connection (No Proxy)")
-        self.direct_checkbox.stateChanged.connect(self._on_direct_toggled)
-        net_card.layout().addWidget(self.direct_checkbox)
-
-        isp_note = QLabel(
-            "Recommended for Sri Lankan and carrier Telegram data packages: all traffic goes "
-            "directly to official Telegram MTProto servers with zero external telemetry or proxies."
+        # 4. Network & Data Saver
+        net_card = self._make_card("Network & Data Saver")
+        direct_row = QHBoxLayout()
+        self.direct_toggle = AnimatedToggle(
+            theme_name=self.config_manager.settings.theme,
+            checked=self.config_manager.settings.direct_connection,
         )
-        isp_note.setObjectName("MutedLabel")
-        isp_note.setWordWrap(True)
-        net_card.layout().addWidget(isp_note)
+        self.direct_toggle.toggled.connect(self._on_direct_toggled)
+        direct_row.addWidget(self.direct_toggle)
+        direct_col = QVBoxLayout()
+        direct_col.setSpacing(1)
+        direct_lbl = QLabel("Direct MTProto Connection - No Proxy")
+        direct_col.addWidget(direct_lbl)
+        direct_sub = QLabel(
+            "Recommended for carrier Telegram data packages: all traffic goes directly "
+            "to official Telegram MTProto servers with zero external telemetry."
+        )
+        direct_sub.setObjectName("MutedLabel")
+        direct_sub.setWordWrap(True)
+        direct_col.addWidget(direct_sub)
+        direct_row.addLayout(direct_col, 1)
+        net_card.layout().addLayout(direct_row)
         lay.addWidget(net_card)
 
         self.proxy_section = CollapsibleSection(
@@ -187,8 +241,8 @@ class SettingsWidget(QWidget):
             theme_name=self.config_manager.settings.theme,
         )
         proxy_warn = QLabel(
-            "Warning: Enabling a proxy routes traffic away from direct Telegram IPs and may "
-            "consume standard data instead of carrier Telegram packages."
+            "Enabling a proxy routes traffic away from direct Telegram IPs and may consume "
+            "standard data instead of carrier Telegram packages."
         )
         proxy_warn.setObjectName("WarningLabel")
         proxy_warn.setWordWrap(True)
@@ -225,50 +279,33 @@ class SettingsWidget(QWidget):
         )
         lay.addWidget(self.proxy_section)
 
-        # 6. Advanced API Credentials override (collapsed by default)
-        self.api_section = CollapsibleSection(
-            "Advanced: API Credentials",
-            "",
-            theme_name=self.config_manager.settings.theme,
-        )
-        self.api_source_label = QLabel("")
-        self.api_source_label.setObjectName("MutedLabel")
-        self.api_section.content_layout.addWidget(self.api_source_label)
-
+        # 5. API Credentials
+        api_card = self._make_card("API Credentials")
         api_row = QHBoxLayout()
-        self.api_id_input = QLineEdit()
-        self.api_id_input.setPlaceholderText("App api_id (numbers only)")
-        self.api_hash_input = QLineEdit()
-        self.api_hash_input.setPlaceholderText("App api_hash (32 hex chars)")
-        api_row.addWidget(self.api_id_input, 1)
-        api_row.addWidget(self.api_hash_input, 2)
-        self.api_section.content_layout.addLayout(api_row)
+        api_row.addWidget(QLabel("Active source"))
+        api_row.addStretch(1)
+        self.api_source_pill = StatusPill("Local BYOK", bg_color="", fg_color="")
+        api_row.addWidget(self.api_source_pill)
 
-        api_btns = QHBoxLayout()
-        paste_api_btn = QPushButton("Auto-fill from Clipboard")
-        paste_api_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        paste_api_btn.clicked.connect(self._autofill_api_from_clipboard)
-        api_btns.addWidget(paste_api_btn)
+        t = get_tokens(self.config_manager.settings.theme)
+        self.edit_api_btn = IconButton("external", "Edit via Setup Guide", color=t.text, fixed_size=32)
+        self.edit_api_btn.clicked.connect(self.open_api_guide_requested.emit)
+        api_row.addWidget(self.edit_api_btn)
 
-        guide_btn = QPushButton("Open Setup Guide")
-        guide_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        guide_btn.clicked.connect(self.open_api_guide_requested.emit)
-        api_btns.addWidget(guide_btn)
+        self.reset_api_btn = IconButton("refresh", "Reset saved credentials", color=t.danger, fixed_size=32)
+        self.reset_api_btn.clicked.connect(self._clear_custom_api)
+        api_row.addWidget(self.reset_api_btn)
+        api_card.layout().addLayout(api_row)
 
-        api_btns.addStretch(1)
-        clear_api_btn = QPushButton("Clear")
-        clear_api_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        clear_api_btn.clicked.connect(self._clear_custom_api)
-        save_api_btn = QPushButton("Save Credentials")
-        save_api_btn.setObjectName("PrimaryButton")
-        save_api_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        save_api_btn.clicked.connect(self._save_custom_api)
-        api_btns.addWidget(clear_api_btn)
-        api_btns.addWidget(save_api_btn)
-        self.api_section.content_layout.addLayout(api_btns)
-        lay.addWidget(self.api_section)
+        api_note = QLabel(
+            "Credentials are validated and stored only inside TGDropData on this device."
+        )
+        api_note.setObjectName("MutedLabel")
+        api_note.setWordWrap(True)
+        api_card.layout().addWidget(api_note)
+        lay.addWidget(api_card)
 
-        # 7. Account & Portable Data card
+        # 6. Account & Portable Data
         acc_card = self._make_card("Account & Portable Data")
         self.account_label = QLabel("Signed in account: Loading...")
         acc_card.layout().addWidget(self.account_label)
@@ -295,24 +332,36 @@ class SettingsWidget(QWidget):
         lay.addWidget(acc_card)
 
         lay.addStretch(1)
+
+        inner.addWidget(centered, 0, Qt.AlignmentFlag.AlignHCenter)
+        inner.addStretch(1)
+        outer.addLayout(inner)
         scroll.setWidget(body)
-        root.addWidget(scroll, 1)
 
     @staticmethod
     def _make_card(title: str) -> QFrame:
         card = QFrame()
         card.setObjectName("Card")
         c_lay = QVBoxLayout(card)
-        c_lay.setContentsMargins(16, 14, 16, 14)
-        c_lay.setSpacing(10)
+        c_lay.setContentsMargins(18, 16, 18, 16)
+        c_lay.setSpacing(12)
         lbl = QLabel(title)
         lbl.setObjectName("SectionTitle")
         c_lay.addWidget(lbl)
         return card
 
+    # ------------------------------------------------------------------
+    # Public API (preserved)
+    # ------------------------------------------------------------------
     def set_theme(self, theme_name: str) -> None:
         self.proxy_section.set_theme(theme_name)
-        self.api_section.set_theme(theme_name)
+        self.theme_pill.set_theme(theme_name)
+        self.direct_toggle.set_theme(theme_name)
+        self.reduce_motion_toggle.set_theme(theme_name)
+        t = get_tokens(theme_name)
+        self.edit_api_btn.set_icon_color(t.text)
+        self.reset_api_btn.set_icon_color(t.danger)
+        self._refresh_api_source()
 
     def set_account_info(self, info: Optional[UserAccountInfo]) -> None:
         if info is None:
@@ -323,7 +372,7 @@ class SettingsWidget(QWidget):
             details.append(f"@{info.username}")
         if info.phone:
             details.append(info.masked_phone)
-        self.account_label.setText("  •  ".join(details))
+        self.account_label.setText("  ·  ".join(details))
 
     def load_from_settings(self) -> None:
         s = self.config_manager.settings
@@ -337,18 +386,23 @@ class SettingsWidget(QWidget):
         self.conc_spin.setValue(s.max_concurrent_files)
         self.conc_spin.blockSignals(False)
 
+        is_custom = bool(s.custom_player_path)
+        self.player_combo.blockSignals(True)
+        self.player_combo.setCurrentIndex(1 if is_custom else 0)
+        self.player_combo.blockSignals(False)
+        self.player_path_input.setVisible(is_custom)
         self.player_path_input.setText(s.custom_player_path)
         self._refresh_detected_player()
 
-        self.theme_combo.blockSignals(True)
-        idx = self.theme_combo.findData(s.theme)
-        if idx >= 0:
-            self.theme_combo.setCurrentIndex(idx)
-        self.theme_combo.blockSignals(False)
+        self.theme_pill.set_current(s.theme, animate=False)
 
-        self.direct_checkbox.blockSignals(True)
-        self.direct_checkbox.setChecked(s.direct_connection)
-        self.direct_checkbox.blockSignals(False)
+        self.reduce_motion_toggle.blockSignals(True)
+        self.reduce_motion_toggle.setChecked(s.reduce_motion)
+        self.reduce_motion_toggle.blockSignals(False)
+
+        self.direct_toggle.blockSignals(True)
+        self.direct_toggle.setChecked(s.direct_connection)
+        self.direct_toggle.blockSignals(False)
 
         self.proxy_scheme.setCurrentText(s.proxy_scheme)
         self.proxy_host.setText(s.proxy_host)
@@ -356,11 +410,12 @@ class SettingsWidget(QWidget):
         self.proxy_user.setText(s.proxy_username)
         self.proxy_pass.setText(s.proxy_password)
 
-        self.api_id_input.setText(str(s.custom_api_id) if s.custom_api_id > 0 else "")
-        self.api_hash_input.setText(s.custom_api_hash)
         self._refresh_api_source()
         self.set_account_info(self.tg_manager.account_info)
 
+    # ------------------------------------------------------------------
+    # Handlers
+    # ------------------------------------------------------------------
     def _refresh_detected_player(self) -> None:
         path, label = detect_media_player(self.config_manager.settings.custom_player_path)
         if path:
@@ -372,9 +427,19 @@ class SettingsWidget(QWidget):
 
     def _refresh_api_source(self) -> None:
         creds = self.config_manager.resolve_credentials()
-        self.api_source_label.setText(f"Active credential source: {creds.source}")
-        if self.api_section.subtitle_label is not None:
-            self.api_section.subtitle_label.setText(creds.source)
+        t = get_tokens(self._theme_name())
+        source_colors = {
+            "Custom override": (t.success_soft, t.success),
+            "Built-in build config": (t.accent_soft, t.accent),
+            "Environment": (t.accent_soft, t.accent),
+            "Not configured": (t.input_bg, t.text_secondary),
+        }
+        bg, fg = source_colors.get(creds.source, (t.input_bg, t.text_secondary))
+        self.api_source_pill.setText(creds.source)
+        self.api_source_pill.apply_colors(bg, fg)
+
+    def _theme_name(self) -> str:
+        return self.config_manager.settings.theme
 
     def _browse_download_dir(self) -> None:
         chosen = QFileDialog.getExistingDirectory(
@@ -400,12 +465,26 @@ class SettingsWidget(QWidget):
             self._refresh_detected_player()
             self.toast_requested.emit("Custom stream player saved", "success")
 
-    def _clear_player_path(self) -> None:
-        self.config_manager.settings.custom_player_path = ""
-        self.config_manager.save()
-        self.player_path_input.clear()
+    def _on_player_mode_changed(self, index: int) -> None:
+        mode = self.player_combo.itemData(index)
+        if mode == "custom":
+            self.player_path_input.setVisible(True)
+            if not self.config_manager.settings.custom_player_path:
+                self._browse_player_path()
+                if not self.config_manager.settings.custom_player_path:
+                    # User cancelled: fall back to Auto
+                    self.player_combo.blockSignals(True)
+                    self.player_combo.setCurrentIndex(0)
+                    self.player_combo.blockSignals(False)
+                    self.player_path_input.setVisible(False)
+        else:
+            if self.config_manager.settings.custom_player_path:
+                self.config_manager.settings.custom_player_path = ""
+                self.config_manager.save()
+                self.toast_requested.emit("Stream player reset to auto-detect", "info")
+            self.player_path_input.clear()
+            self.player_path_input.setVisible(False)
         self._refresh_detected_player()
-        self.toast_requested.emit("Stream player reset to auto-detect", "info")
 
     def _open_download_dir(self) -> None:
         ok, err = open_folder_in_os(self.config_manager.get_download_dir())
@@ -422,14 +501,21 @@ class SettingsWidget(QWidget):
         self.config_manager.settings.max_concurrent_files = self.conc_spin.value()
         self.config_manager.save()
 
-    def _on_theme_selected(self) -> None:
-        theme = str(self.theme_combo.currentData() or THEME_DARK)
+    def _on_theme_selected(self, theme: str) -> None:
         self.config_manager.settings.theme = theme
         self.config_manager.save()
         self.theme_changed.emit(theme)
 
-    def _on_direct_toggled(self) -> None:
-        direct = self.direct_checkbox.isChecked()
+    def _on_motion_toggled(self, checked: bool) -> None:
+        self.config_manager.settings.reduce_motion = bool(checked)
+        self.config_manager.save()
+        self.motion_changed.emit(bool(checked))
+        self.toast_requested.emit(
+            "Reduce motion enabled" if checked else "Smooth transitions enabled", "info"
+        )
+
+    def _on_direct_toggled(self, checked: bool) -> None:
+        direct = bool(checked)
         self.config_manager.settings.direct_connection = direct
         self.config_manager.save()
         if not direct:
@@ -439,7 +525,7 @@ class SettingsWidget(QWidget):
 
     def _save_network_settings(self) -> None:
         s = self.config_manager.settings
-        s.direct_connection = self.direct_checkbox.isChecked()
+        s.direct_connection = self.direct_toggle.isChecked()
         s.proxy_scheme = self.proxy_scheme.currentText()
         s.proxy_host = self.proxy_host.text().strip()
         s.proxy_port = self.proxy_port.value()
@@ -456,49 +542,25 @@ class SettingsWidget(QWidget):
         except Exception as exc:
             self.toast_requested.emit(f"Reconnect failed: {exc}", "error")
 
-    def _autofill_api_from_clipboard(self) -> None:
-        text = (QGuiApplication.clipboard().text() or "").strip()
-        result = parse_api_credentials_text(text)
-        if result.is_bot_token:
-            self.toast_requested.emit(result.warning, "warning")
-            return
-        if not result.found_any:
-            self.toast_requested.emit(
-                "Clipboard does not contain a valid api_id or 32-char api_hash.", "warning"
-            )
-            return
-        if result.api_id is not None:
-            self.api_id_input.setText(str(result.api_id))
-        if result.api_hash is not None:
-            self.api_hash_input.setText(result.api_hash)
-        self.toast_requested.emit("Detected credentials from clipboard", "success")
-
-    def _save_custom_api(self) -> None:
-        ok, err, api_id, api_hash = validate_api_credentials(
-            self.api_id_input.text(), self.api_hash_input.text()
-        )
-        if not ok:
-            self.toast_requested.emit(err, "error")
-            return
-        self.config_manager.set_custom_credentials(api_id, api_hash)
-        self._refresh_api_source()
-        self.toast_requested.emit("API credentials saved", "success")
-
     def _clear_custom_api(self) -> None:
         self.config_manager.clear_custom_credentials()
-        self.api_id_input.clear()
-        self.api_hash_input.clear()
         self._refresh_api_source()
         self.toast_requested.emit("Cleared saved API credentials", "info")
 
     def _confirm_logout(self) -> None:
-        reply = QMessageBox.question(
-            self,
-            "Log Out of TGDrop",
-            "Active downloads will be paused and your local Telegram session will be removed. Continue?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+        confirmed = StyledConfirmDialog.ask(
+            title="Log Out of TGDrop",
+            message=(
+                "Active downloads will be paused and your local Telegram session will "
+                "be removed from this device. Continue?"
+            ),
+            confirm_text="Log Out",
+            cancel_text="Cancel",
+            destructive=True,
+            theme_name=self._theme_name(),
+            parent=self,
         )
-        if reply == QMessageBox.StandardButton.Yes:
+        if confirmed:
             asyncio.create_task(self._do_logout())
 
     async def _do_logout(self) -> None:

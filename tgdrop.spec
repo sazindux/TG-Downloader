@@ -106,8 +106,8 @@ if is_macos:
         info_plist={
             "CFBundleName": "TGDrop",
             "CFBundleDisplayName": "TGDrop",
-            "CFBundleShortVersionString": "1.1.0",
-            "CFBundleVersion": "1.1.0",
+            "CFBundleShortVersionString": "1.2.0",
+            "CFBundleVersion": "1.2.0",
             "NSHighResolutionCapable": True,
         },
     )

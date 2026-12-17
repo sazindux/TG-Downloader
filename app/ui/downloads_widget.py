@@ -1,4 +1,10 @@
-"""Unified Downloads tab with semantic progress bars, Play-While-Downloading, and friendly errors."""
+"""TGDrop v1.2.0 unified Downloads view.
+
+Ultra-clean hairline cards with painted semantic progress bars, monospace
+never-jitter metrics, sliding filter pills, in-place row updates keyed by
+``download_id`` (never a full rebuild on progress ticks), Play-While-
+Downloading, themed dialogs, and a calm empty state.
+"""
 
 from __future__ import annotations
 
@@ -14,9 +20,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMenu,
-    QMessageBox,
     QPlainTextEdit,
-    QProgressBar,
     QPushButton,
     QScrollArea,
     QVBoxLayout,
@@ -29,8 +33,9 @@ from app.core.stream_server import LocalStreamServer
 from app.db import DownloadStore
 from app.icons import get_icon, media_type_icon_name
 from app.models import DownloadStatus, DownloadTask
-from app.ui.components import IconButton, StatusPill
-from app.ui.theme import get_palette
+from app.ui.components import IconButton, StatusPill, make_hairline
+from app.ui.theme import get_tokens
+from app.ui.widgets import SegmentedPill, SmoothProgressBar, StyledConfirmDialog
 from app.utils import (
     format_bytes,
     format_eta,
@@ -42,9 +47,16 @@ from app.utils import (
     reveal_in_file_manager,
 )
 
+_FILTER_DEFS = (
+    ("all", "All"),
+    ("active", "Active"),
+    ("completed", "Completed"),
+    ("failed", "Failed"),
+)
+
 
 class ErrorDetailsDialog(QDialog):
-    """Compact modal showing full technical error details with a one-click Copy Error button."""
+    """Compact themed modal showing full technical error details."""
 
     def __init__(
         self,
@@ -55,10 +67,10 @@ class ErrorDetailsDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Download Error Details")
-        self.setMinimumWidth(460)
+        self.setMinimumWidth(480)
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setContentsMargins(24, 20, 24, 20)
         lay.setSpacing(10)
 
         title = QLabel(file_name)
@@ -96,13 +108,22 @@ class ErrorDetailsDialog(QDialog):
 
 
 class DownloadRowWidget(QFrame):
-    """Visual row representing a single download task with progress, play/stream, and actions."""
+    """Hairline row for one download task with progress and inline actions."""
 
     pause_requested = Signal(int)
     resume_requested = Signal(int)
     stream_requested = Signal(int)
     remove_requested = Signal(int, bool)  # download_id, delete_files
     toast_requested = Signal(str, str)  # message, kind
+
+    _STATUS_PILLS = {
+        DownloadStatus.DOWNLOADING: ("Downloading", "downloading"),
+        DownloadStatus.QUEUED: ("Queued", "queued"),
+        DownloadStatus.PAUSED: ("Paused", "paused"),
+        DownloadStatus.COMPLETED: ("Completed", "completed"),
+        DownloadStatus.FAILED: ("Failed", "failed"),
+        DownloadStatus.CANCELLED: ("Cancelled", "cancelled"),
+    }
 
     def __init__(
         self,
@@ -126,56 +147,56 @@ class DownloadRowWidget(QFrame):
         self.update_task(task)
 
     def _build_ui(self) -> None:
-        p = get_palette(self._theme_name)
+        t = get_tokens(self._theme_name)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(14, 12, 14, 12)
         layout.setSpacing(12)
 
-        # Icon / thumbnail
+        # 44x44 rounded thumbnail / type icon square
         self.icon_label = QLabel()
-        self.icon_label.setFixedSize(46, 46)
+        self.icon_label.setFixedSize(44, 44)
         self.icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.icon_label.setStyleSheet(
-            f"background-color: {p.input_bg}; border-radius: 8px;"
+            f"background-color: {t.input_bg}; border: 1px solid {t.border};"
+            " border-radius: 10px;"
         )
         layout.addWidget(self.icon_label)
 
-        # Middle progress & metadata column
         mid = QVBoxLayout()
         mid.setSpacing(7)
 
         top_row = QHBoxLayout()
         top_row.setSpacing(8)
         self.name_label = QLabel("")
-        self.name_label.setStyleSheet("font-weight: 600; padding-top: 2px; padding-bottom: 2px;")
+        self.name_label.setStyleSheet("font-weight: 600;")
         self.name_label.setMinimumHeight(22)
         top_row.addWidget(self.name_label, 1)
 
         self.chat_label = QLabel("")
         self.chat_label.setObjectName("MutedLabel")
+        self.chat_label.setMaximumWidth(170)
         top_row.addWidget(self.chat_label)
 
-        self.status_pill = StatusPill("QUEUED")
+        self.status_pill = StatusPill("Queued", bg_color=t.input_bg, fg_color=t.text_secondary)
         top_row.addWidget(self.status_pill)
         mid.addLayout(top_row)
 
-        self.progress_bar = QProgressBar()
-        self.progress_bar.setRange(0, 100)
-        self.progress_bar.setTextVisible(False)
-        self.progress_bar.setFixedHeight(6)
+        # Painted smooth progress bar - always visible, even at 0% / failed
+        self.progress_bar = SmoothProgressBar(theme_name=self._theme_name)
+        self.progress_bar.setMinimumWidth(160)
         mid.addWidget(self.progress_bar)
 
         metrics_row = QHBoxLayout()
         metrics_row.setSpacing(8)
         self.metrics_label = QLabel("")
-        self.metrics_label.setObjectName("MutedLabel")
+        self.metrics_label.setObjectName("MetricsLabel")
         self.metrics_label.setMinimumHeight(20)
+        self.metrics_label.setMinimumWidth(240)
         metrics_row.addWidget(self.metrics_label, 1)
 
         self.details_btn = QPushButton("Details")
         self.details_btn.setObjectName("GhostButton")
         self.details_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.details_btn.setStyleSheet("padding: 1px 6px; font-size: 11px;")
         self.details_btn.setVisible(False)
         self.details_btn.clicked.connect(self._open_error_details)
         metrics_row.addWidget(self.details_btn)
@@ -185,25 +206,25 @@ class DownloadRowWidget(QFrame):
 
         # Action icon buttons
         actions = QHBoxLayout()
-        actions.setSpacing(6)
+        actions.setSpacing(4)
 
-        self.stream_btn = IconButton("play_circle", "Play / Stream Now", color=p.accent)
+        self.stream_btn = IconButton("play_circle", "Play / Stream Now", color=t.accent, fixed_size=32)
         self.stream_btn.clicked.connect(self._on_stream_clicked)
         actions.addWidget(self.stream_btn)
 
-        self.primary_action_btn = IconButton("pause", "Pause", color=p.text)
+        self.primary_action_btn = IconButton("pause", "Pause", color=t.text, fixed_size=32)
         self.primary_action_btn.clicked.connect(self._on_primary_action)
         actions.addWidget(self.primary_action_btn)
 
-        self.open_file_btn = IconButton("external", "Open File", color=p.accent)
+        self.open_file_btn = IconButton("external", "Open File", color=t.text, fixed_size=32)
         self.open_file_btn.clicked.connect(self._on_open_file)
         actions.addWidget(self.open_file_btn)
 
-        self.show_folder_btn = IconButton("folder", "Show in Folder", color=p.text)
+        self.show_folder_btn = IconButton("folder", "Show in Folder", color=t.text, fixed_size=32)
         self.show_folder_btn.clicked.connect(self._on_show_in_folder)
         actions.addWidget(self.show_folder_btn)
 
-        self.remove_btn = IconButton("trash", "Remove", color=p.text_secondary)
+        self.remove_btn = IconButton("trash", "Remove", color=t.text_secondary, fixed_size=32)
         self.remove_btn.clicked.connect(self._on_remove_clicked)
         actions.addWidget(self.remove_btn)
 
@@ -211,32 +232,34 @@ class DownloadRowWidget(QFrame):
 
     def set_theme(self, theme_name: str) -> None:
         self._theme_name = theme_name
-        p = get_palette(theme_name)
+        t = get_tokens(theme_name)
         self.icon_label.setStyleSheet(
-            f"background-color: {p.input_bg}; border-radius: 8px;"
+            f"background-color: {t.input_bg}; border: 1px solid {t.border};"
+            " border-radius: 10px;"
         )
-        self.stream_btn.set_icon_color(p.accent)
-        self.open_file_btn.set_icon_color(p.accent)
-        self.show_folder_btn.set_icon_color(p.text)
-        self.remove_btn.set_icon_color(p.text_secondary)
+        self.stream_btn.set_icon_color(t.accent)
+        self.open_file_btn.set_icon_color(t.text)
+        self.show_folder_btn.set_icon_color(t.text)
+        self.remove_btn.set_icon_color(t.text_secondary)
+        self.progress_bar.set_theme(theme_name)
         self.update_task(self.task)
 
     def _refresh_icon(self) -> None:
-        p = get_palette(self._theme_name)
+        t = get_tokens(self._theme_name)
         if self.task.thumb_path and Path(self.task.thumb_path).exists():
             px = QPixmap(self.task.thumb_path)
             if not px.isNull():
                 self.icon_label.setPixmap(
                     px.scaled(
-                        46,
-                        46,
+                        44,
+                        44,
                         Qt.AspectRatioMode.KeepAspectRatioByExpanding,
                         Qt.TransformationMode.SmoothTransformation,
                     )
                 )
                 return
         icon_key = media_type_icon_name(self.task.media_type)
-        self.icon_label.setPixmap(get_icon(icon_key, color=p.accent, size=22).pixmap(22, 22))
+        self.icon_label.setPixmap(get_icon(icon_key, color=t.text_secondary, size=21).pixmap(21, 21))
 
     def _apply_elided_texts(self) -> None:
         name_width = max(140, self.name_label.width() - 4)
@@ -245,6 +268,13 @@ class DownloadRowWidget(QFrame):
         )
         self.name_label.setText(elided_name)
         self.name_label.setToolTip(self._full_name)
+
+        chat_width = max(60, self.chat_label.width() - 2)
+        elided_chat = self.chat_label.fontMetrics().elidedText(
+            self.task.chat_title, Qt.TextElideMode.ElideRight, chat_width
+        )
+        self.chat_label.setText(elided_chat)
+        self.chat_label.setToolTip(self.task.chat_title)
 
         metrics_width = max(180, self.metrics_label.width() - 4)
         mode = (
@@ -261,45 +291,37 @@ class DownloadRowWidget(QFrame):
         else:
             self.metrics_label.setToolTip(self._full_metrics)
 
-    def resizeEvent(self, event: QResizeEvent) -> None:
+    def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802 - Qt naming
         super().resizeEvent(event)
         self._apply_elided_texts()
 
     def update_task(self, task: DownloadTask) -> None:
         self.task = task
-        p = get_palette(self._theme_name)
+        t = get_tokens(self._theme_name)
 
         self._refresh_icon()
         self._full_name = task.file_name
-        self.chat_label.setText(task.chat_title)
-        self.progress_bar.setValue(task.progress_percent)
+        self.progress_bar.set_value(task.progress_percent)
 
-        # Apply semantic status property to progress bar and repolish cleanly
         status_key = task.status.value.lower()
-        if self.progress_bar.property("status") != status_key:
-            self.progress_bar.setProperty("status", status_key)
-            self.progress_bar.style().unpolish(self.progress_bar)
-            self.progress_bar.style().polish(self.progress_bar)
-
-        status_styles = {
-            DownloadStatus.DOWNLOADING: ("Downloading", p.nav_active_bg, p.accent),
-            DownloadStatus.QUEUED: ("Queued", p.pill_bg, p.text_secondary),
-            DownloadStatus.PAUSED: ("Paused", p.pill_bg, p.warning),
-            DownloadStatus.COMPLETED: (
-                "Completed",
-                "#183524" if self._theme_name == "dark" else "#E6F7EA",
-                p.success,
-            ),
-            DownloadStatus.FAILED: (
-                "Failed",
-                "#3B1F22" if self._theme_name == "dark" else "#FDECEC",
-                p.danger,
-            ),
-            DownloadStatus.CANCELLED: ("Cancelled", p.pill_bg, p.text_secondary),
-        }
-        pill_text, bg, fg = status_styles.get(
-            task.status, (task.status.value, p.pill_bg, p.text_secondary)
+        self.progress_bar.set_status(status_key)
+        self.progress_bar.set_indeterminate(
+            task.status == DownloadStatus.QUEUED
+            or (task.status == DownloadStatus.DOWNLOADING and task.progress_percent == 0)
         )
+
+        pill_text, pill_kind = self._STATUS_PILLS.get(
+            task.status, (task.status.value, "queued")
+        )
+        pill_colors = {
+            "downloading": (t.accent_soft, t.downloading),
+            "queued": (t.input_bg, t.text_secondary),
+            "paused": (t.warning_soft, t.warning),
+            "completed": (t.success_soft, t.success),
+            "failed": (t.danger_soft, t.danger),
+            "cancelled": (t.input_bg, t.text_secondary),
+        }
+        bg, fg = pill_colors.get(pill_kind, (t.input_bg, t.text_secondary))
         self.status_pill.setText(pill_text)
         self.status_pill.apply_colors(bg, fg)
 
@@ -309,13 +331,13 @@ class DownloadRowWidget(QFrame):
 
         if task.status == DownloadStatus.COMPLETED:
             saved_dir = str(Path(task.final_path or task.save_dir).parent)
-            self._full_metrics = f"{format_bytes(task.total_size)}  •  Saved to {saved_dir}"
+            self._full_metrics = f"{format_bytes(task.total_size)}  ·  Saved to {saved_dir}"
         elif task.status == DownloadStatus.FAILED:
             friendly, raw = format_friendly_error(task.error_message)
             self._friendly_error = friendly
             self._raw_error = raw
             self._full_metrics = (
-                f"{format_bytes(task.downloaded_bytes)} / {format_bytes(task.total_size)}  •  {friendly}"
+                f"{format_bytes(task.downloaded_bytes)} / {format_bytes(task.total_size)}  ·  {friendly}"
             )
             show_details = bool(raw)
         elif task.status == DownloadStatus.DOWNLOADING:
@@ -327,14 +349,14 @@ class DownloadRowWidget(QFrame):
             ]
             if task.rate_limit_note:
                 parts.append(task.rate_limit_note)
-            self._full_metrics = "  •  ".join(parts)
+            self._full_metrics = "   ·   ".join(parts)
         elif task.status == DownloadStatus.PAUSED:
             self._full_metrics = (
-                f"{format_bytes(task.downloaded_bytes)} / {format_bytes(task.total_size)}  •  "
+                f"{format_bytes(task.downloaded_bytes)} / {format_bytes(task.total_size)}  ·  "
                 f"{task.progress_percent}% saved"
             )
         else:
-            self._full_metrics = f"{format_bytes(task.total_size)}  •  Waiting in queue"
+            self._full_metrics = f"{format_bytes(task.total_size)}  ·  Waiting in queue"
 
         self.details_btn.setVisible(show_details)
         self._apply_elided_texts()
@@ -357,13 +379,13 @@ class DownloadRowWidget(QFrame):
         self.primary_action_btn.setVisible(not is_completed)
 
         if task.status in (DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED):
-            self.primary_action_btn.set_icon_name("pause", p.text)
+            self.primary_action_btn.set_icon_name("pause", t.text)
             self.primary_action_btn.setToolTip("Pause download")
         elif task.status == DownloadStatus.FAILED:
-            self.primary_action_btn.set_icon_name("refresh", p.warning)
+            self.primary_action_btn.set_icon_name("refresh", t.warning)
             self.primary_action_btn.setToolTip("Retry download")
         else:
-            self.primary_action_btn.set_icon_name("play", p.accent)
+            self.primary_action_btn.set_icon_name("play", t.accent)
             self.primary_action_btn.setToolTip("Resume download")
 
     def _open_error_details(self) -> None:
@@ -400,18 +422,21 @@ class DownloadRowWidget(QFrame):
 
     def _on_remove_clicked(self) -> None:
         if self.task.status == DownloadStatus.COMPLETED:
-            msg = QMessageBox(self)
-            msg.setWindowTitle("Remove Download")
-            msg.setText(f"Remove '{self.task.file_name}' from the downloads list?")
-            remove_only = msg.addButton("Remove from List", QMessageBox.ButtonRole.AcceptRole)
-            delete_disk = msg.addButton("Delete File", QMessageBox.ButtonRole.DestructiveRole)
-            msg.addButton(QMessageBox.StandardButton.Cancel)
-            msg.exec()
-            clicked = msg.clickedButton()
-            if clicked == remove_only:
+            dlg = StyledConfirmDialog(
+                title="Remove Download",
+                message=(
+                    f"Remove '{self.task.file_name}' from the downloads list? "
+                    "You can also delete the saved file from disk."
+                ),
+                confirm_text="Remove from List",
+                cancel_text="Cancel",
+                destructive=True,
+                theme_name=self._theme_name,
+                parent=self,
+            )
+            dlg.exec()
+            if dlg.confirmed:
                 self.remove_requested.emit(self.task.id, False)
-            elif clicked == delete_disk:
-                self.remove_requested.emit(self.task.id, True)
         else:
             self.remove_requested.emit(self.task.id, True)
 
@@ -477,10 +502,11 @@ class DownloadRowWidget(QFrame):
 
 
 class DownloadsWidget(QWidget):
-    """Unified Downloads view with filter chips, Play-While-Downloading, and bulk controls."""
+    """Unified Downloads view with sliding filter pills and bulk controls."""
 
     active_count_changed = Signal(int)
     toast_requested = Signal(str, str)
+    go_to_fetch_requested = Signal()
 
     def __init__(
         self,
@@ -506,13 +532,18 @@ class DownloadsWidget(QWidget):
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(24, 22, 24, 20)
+        root.setContentsMargins(28, 20, 28, 18)
         root.setSpacing(14)
 
         header = QHBoxLayout()
+        header.setSpacing(10)
         title = QLabel("Downloads")
         title.setObjectName("TitleLabel")
         header.addWidget(title)
+
+        self.summary_label = QLabel("")
+        self.summary_label.setObjectName("MutedLabel")
+        header.addWidget(self.summary_label)
         header.addStretch(1)
 
         pause_all_btn = QPushButton("Pause All")
@@ -522,7 +553,9 @@ class DownloadsWidget(QWidget):
 
         resume_all_btn = QPushButton("Resume All")
         resume_all_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        resume_all_btn.clicked.connect(lambda: asyncio.create_task(self.download_manager.resume_all()))
+        resume_all_btn.clicked.connect(
+            lambda: asyncio.create_task(self.download_manager.resume_all())
+        )
         header.addWidget(resume_all_btn)
 
         clear_btn = QPushButton("Clear Completed")
@@ -531,24 +564,15 @@ class DownloadsWidget(QWidget):
         header.addWidget(clear_btn)
         root.addLayout(header)
 
-        chips_row = QHBoxLayout()
-        chips_row.setSpacing(8)
-        self._filter_buttons: dict[str, QPushButton] = {}
-        for key, label in (
-            ("all", "All"),
-            ("active", "Active"),
-            ("completed", "Completed"),
-            ("failed", "Failed"),
-        ):
-            btn = QPushButton(label)
-            btn.setObjectName("FilterChip")
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.setProperty("active", key == self._filter_mode)
-            btn.clicked.connect(lambda _=False, k=key: self._set_filter(k))
-            chips_row.addWidget(btn)
-            self._filter_buttons[key] = btn
-        chips_row.addStretch(1)
-        root.addLayout(chips_row)
+        # Sliding filter pill bar
+        filter_row = QHBoxLayout()
+        self.filter_pill = SegmentedPill(
+            list(_FILTER_DEFS), current=self._filter_mode, theme_name=self._theme_name
+        )
+        self.filter_pill.selection_changed.connect(self._set_filter)
+        filter_row.addWidget(self.filter_pill)
+        filter_row.addStretch(1)
+        root.addLayout(filter_row)
 
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
@@ -556,30 +580,62 @@ class DownloadsWidget(QWidget):
 
         self.list_host = QWidget()
         self.list_layout = QVBoxLayout(self.list_host)
-        self.list_layout.setContentsMargins(0, 0, 4, 0)
+        self.list_layout.setContentsMargins(0, 2, 4, 0)
         self.list_layout.setSpacing(10)
 
-        self.empty_label = QLabel("No downloads yet. Fetch a Telegram post to start downloading.")
-        self.empty_label.setObjectName("MutedLabel")
-        self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.empty_label.setContentsMargins(20, 48, 20, 48)
-        self.list_layout.addWidget(self.empty_label)
-        self.list_layout.addStretch(1)
+        self._build_empty_state()
 
         self.scroll.setWidget(self.list_host)
         root.addWidget(self.scroll, 1)
 
+    def _build_empty_state(self) -> None:
+        t = get_tokens(self._theme_name)
+        self.empty_widget = QWidget()
+        empty_lay = QVBoxLayout(self.empty_widget)
+        empty_lay.setContentsMargins(20, 56, 20, 56)
+        empty_lay.setSpacing(10)
+
+        icon_lbl = QLabel()
+        icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        icon_lbl.setPixmap(get_icon("download", color=t.text_muted, size=36).pixmap(36, 36))
+        self._empty_icon_lbl = icon_lbl
+        empty_lay.addWidget(icon_lbl)
+
+        self.empty_label = QLabel("No downloads yet")
+        self.empty_label.setObjectName("SectionTitle")
+        self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_lay.addWidget(self.empty_label)
+
+        self.empty_sub = QLabel("Fetch a Telegram post to start downloading media.")
+        self.empty_sub.setObjectName("MutedLabel")
+        self.empty_sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_sub.setWordWrap(True)
+        empty_lay.addWidget(self.empty_sub)
+
+        empty_lay.addSpacing(6)
+        go_fetch_btn = QPushButton("Go to Fetch")
+        go_fetch_btn.setObjectName("PrimaryButton")
+        go_fetch_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        go_fetch_btn.setFixedWidth(140)
+        go_fetch_btn.clicked.connect(self.go_to_fetch_requested.emit)
+        empty_lay.addWidget(go_fetch_btn, 0, Qt.AlignmentFlag.AlignHCenter)
+
+        self.list_layout.addWidget(self.empty_widget)
+        self.list_layout.addStretch(1)
+
     def set_theme(self, theme_name: str) -> None:
         self._theme_name = theme_name
+        self.filter_pill.set_theme(theme_name)
         for row in self._rows.values():
             row.set_theme(theme_name)
+        self._refresh_empty_icons()
+
+    def _refresh_empty_icons(self) -> None:
+        t = get_tokens(self._theme_name)
+        self._empty_icon_lbl.setPixmap(get_icon("download", color=t.text_muted, size=36).pixmap(36, 36))
 
     def _set_filter(self, mode: str) -> None:
         self._filter_mode = mode
-        for key, btn in self._filter_buttons.items():
-            btn.setProperty("active", key == mode)
-            btn.style().unpolish(btn)
-            btn.style().polish(btn)
         self._apply_filter_visibility()
 
     def _matches_filter(self, status: DownloadStatus) -> bool:
@@ -604,10 +660,11 @@ class DownloadsWidget(QWidget):
             row.setVisible(show)
             if show:
                 visible_any = True
-        self.empty_label.setVisible(not visible_any)
+        self.empty_widget.setVisible(not visible_any)
 
     def reload_all(self) -> None:
         for row in list(self._rows.values()):
+            row.setParent(None)
             row.deleteLater()
         self._rows.clear()
 
@@ -697,4 +754,13 @@ class DownloadsWidget(QWidget):
             for r in self._rows.values()
             if r.task.status in (DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED)
         )
+        active_speed = sum(
+            r.task.speed_bps
+            for r in self._rows.values()
+            if r.task.status == DownloadStatus.DOWNLOADING
+        )
+        if count > 0:
+            self.summary_label.setText(f"{count} active  ·  {format_speed(active_speed)}")
+        else:
+            self.summary_label.setText("")
         self.active_count_changed.emit(count)

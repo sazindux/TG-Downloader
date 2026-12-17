@@ -498,3 +498,8 @@ class DownloadStore:
                 (limit,),
             ).fetchall()
             return [(str(r["url"]), str(r["chat_title"])) for r in rows]
+
+    def clear_recent_links(self) -> None:
+        """Remove every stored recent link (invoked from the Fetch recents menu)."""
+        with self._lock:
+            self._conn.execute("DELETE FROM recent_links")
