@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from app.paths import detect_executable_base_dir
@@ -71,12 +72,26 @@ def test_formatting_helpers() -> None:
 
 
 def test_portable_base_dir_macos_bundle_steps_outside() -> None:
-    exe = Path("/Users/tester/Portable/TGDrop.app/Contents/MacOS/TGDrop")
+    # Path literals must match the host's Path flavour: Windows injects a drive
+    # into POSIX-style absolute paths, so use native separators per platform.
+    if sys.platform.startswith("win"):
+        exe = Path(r"C:\Users\tester\Portable\TGDrop.app\Contents\MacOS\TGDrop")
+        expected = Path(r"C:\Users\tester\Portable")
+    else:
+        exe = Path("/Users/tester/Portable/TGDrop.app/Contents/MacOS/TGDrop")
+        expected = Path("/Users/tester/Portable")
     base = detect_executable_base_dir(frozen=True, executable=exe, platform="darwin")
-    assert base == Path("/Users/tester/Portable")
+    assert base == expected
 
 
 def test_portable_base_dir_linux_and_windows_exe_parent() -> None:
-    exe = Path("/opt/portable/TGDrop")
-    base = detect_executable_base_dir(frozen=True, executable=exe, platform="linux")
-    assert base == Path("/opt/portable")
+    if sys.platform.startswith("win"):
+        exe = Path(r"C:\PortableApps\TGDrop\TGDrop.exe")
+        expected = Path(r"C:\PortableApps\TGDrop")
+        platform_name = "win32"
+    else:
+        exe = Path("/opt/portable/TGDrop")
+        expected = Path("/opt/portable")
+        platform_name = "linux"
+    base = detect_executable_base_dir(frozen=True, executable=exe, platform=platform_name)
+    assert base == expected
