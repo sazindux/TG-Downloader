@@ -19,10 +19,10 @@ Grab the latest build directly below (or browse all versions on the [Releases pa
 
 | System | File | Size (v1.2.0) | Notes |
 | --- | --- | --- | --- |
-| Windows (64-bit) | [TGDrop-windows-x64.zip](https://github.com/sazindux/TG-Downloader/releases/latest/download/TGDrop-windows-x64.zip) | 46.5 MB | Extract the folder and run `TGDrop.exe` |
-| macOS (Apple Silicon) | [TGDrop-macos-arm64.dmg](https://github.com/sazindux/TG-Downloader/releases/latest/download/TGDrop-macos-arm64.dmg) | 39.3 MB | Recommended disk image for M-series Macs |
+| Windows (64-bit) | [TGDrop-windows-x64.zip](https://github.com/sazindux/TG-Downloader/releases/latest/download/TGDrop-windows-x64.zip) | 46.6 MB | Extract the folder and run `TGDrop.exe` |
+| macOS (Apple Silicon) | [TGDrop-macos-arm64.dmg](https://github.com/sazindux/TG-Downloader/releases/latest/download/TGDrop-macos-arm64.dmg) | 39.4 MB | Recommended disk image for M-series Macs |
 | macOS (Apple Silicon) | [TGDrop-macos-arm64.zip](https://github.com/sazindux/TG-Downloader/releases/latest/download/TGDrop-macos-arm64.zip) | 34.3 MB | Portable zip archive for M-series Macs |
-| Linux (64-bit / x86_64) | [TGDrop-linux-x64.tar.gz](https://github.com/sazindux/TG-Downloader/releases/latest/download/TGDrop-linux-x64.tar.gz) | 83.2 MB | Extract with `tar -xzf TGDrop-linux-x64.tar.gz` and run `TGDrop` |
+| Linux (64-bit / x86_64) | [TGDrop-linux-x64.tar.gz](https://github.com/sazindux/TG-Downloader/releases/latest/download/TGDrop-linux-x64.tar.gz) | 83.3 MB | Extract with `tar -xzf TGDrop-linux-x64.tar.gz` and run `TGDrop` |
 
 *Skip `Source code (zip)` and `Source code (tar.gz)` unless you want to build from source.*
 
