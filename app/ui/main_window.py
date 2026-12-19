@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 from typing import Optional
 
-from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QRect, Qt
+from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QRect, Qt, QTimer
 from PySide6.QtGui import QCloseEvent, QResizeEvent, QShowEvent
 from PySide6.QtWidgets import (
     QApplication,
@@ -44,7 +44,7 @@ from app.ui.settings_widget import SettingsWidget
 from app.ui.theme import build_stylesheet, get_tokens
 from app.utils import apply_windows_dark_titlebar
 
-_NAV_ANIM_MS = 180
+_NAV_ANIM_MS = 175
 
 
 class MainWindow(QMainWindow):
@@ -82,7 +82,8 @@ class MainWindow(QMainWindow):
         self.resize(1080, 740)
         self.setMinimumSize(920, 620)
 
-        set_motion_enabled(config_manager.settings.reduce_motion)
+        # Smooth motion is enabled whenever Reduce motion is False
+        set_motion_enabled(not config_manager.settings.reduce_motion)
 
         self._build_ui()
         self.apply_theme(self._theme_name)
@@ -128,36 +129,34 @@ class MainWindow(QMainWindow):
         # --- Slim navigation rail ---
         sidebar = QFrame()
         sidebar.setObjectName("Sidebar")
-        sidebar.setFixedWidth(212)
+        sidebar.setFixedWidth(218)
         side_lay = QVBoxLayout(sidebar)
         side_lay.setContentsMargins(12, 16, 12, 0)
-        side_lay.setSpacing(6)
+        side_lay.setSpacing(8)
 
         brand_row = QHBoxLayout()
-        brand_row.setSpacing(10)
-        logo = QLabel()
-        logo.setPixmap(get_app_logo_pixmap(30))
-        logo.setFixedSize(30, 30)
-        brand_row.addWidget(logo)
+        brand_row.setSpacing(9)
+        self.brand_logo = QLabel()
+        self.brand_logo.setPixmap(get_app_logo_pixmap(30, self._theme_name))
+        self.brand_logo.setFixedSize(30, 30)
+        brand_row.addWidget(self.brand_logo, 0, Qt.AlignmentFlag.AlignVCenter)
 
         brand_col = QVBoxLayout()
-        brand_col.setSpacing(2)
+        brand_col.setSpacing(1)
         brand_name = QLabel(APP_NAME)
-        brand_name.setStyleSheet("font-size: 15px; font-weight: 700;")
-        brand_row_col_row = QHBoxLayout()
-        brand_row_col_row.setSpacing(6)
-        brand_row_col_row.addWidget(brand_name)
+        brand_name.setStyleSheet("font-size: 14px; font-weight: 700;")
+        brand_col.addWidget(brand_name)
+
         self.brand_ver_pill = QLabel(f"v{APP_VERSION}")
         self.brand_ver_pill.setObjectName("VersionPill")
-        brand_row_col_row.addWidget(self.brand_ver_pill)
-        brand_row_col_row.addStretch(1)
-        brand_col.addLayout(brand_row_col_row)
+        ver_row = QHBoxLayout()
+        ver_row.setContentsMargins(0, 0, 0, 0)
+        ver_row.setSpacing(0)
+        ver_row.addWidget(self.brand_ver_pill)
+        ver_row.addStretch(1)
+        brand_col.addLayout(ver_row)
         brand_row.addLayout(brand_col, 1)
-        side_lay.addLayout(brand_row)
 
-        # Theme toggle pinned top-right under the brand
-        theme_row = QHBoxLayout()
-        theme_row.addStretch(1)
         self.theme_btn = QPushButton()
         self.theme_btn.setObjectName("IconButton")
         self.theme_btn.setProperty("flat", True)
@@ -165,16 +164,19 @@ class MainWindow(QMainWindow):
         self.theme_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.theme_btn.setToolTip("Switch theme")
         self.theme_btn.clicked.connect(self._toggle_theme)
-        theme_row.addWidget(self.theme_btn)
-        side_lay.addLayout(theme_row)
+        brand_row.addWidget(self.theme_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        side_lay.addLayout(brand_row)
 
-        side_lay.addSpacing(6)
+        side_lay.addSpacing(8)
 
-        # Nav items with sliding active pill indicator
+        # Nav items with sliding active pill indicator (child of nav_container)
         self.nav_container = QWidget(sidebar)
         nav_lay = QVBoxLayout(self.nav_container)
         nav_lay.setContentsMargins(0, 0, 0, 0)
         nav_lay.setSpacing(4)
+
+        self._nav_indicator = QFrame(self.nav_container)
+        self._nav_indicator.setObjectName("NavIndicator")
 
         self.nav_fetch_btn = self._make_nav_button("Fetch", "link", 0)
         self.nav_downloads_btn = self._make_nav_button("Downloads", "download", 1)
@@ -182,8 +184,8 @@ class MainWindow(QMainWindow):
 
         # Rounded numeric badge next to Downloads (visible only when > 0)
         downloads_row = QHBoxLayout()
-        downloads_row.setContentsMargins(0, 0, 0, 0)
-        downloads_row.setSpacing(6)
+        downloads_row.setContentsMargins(0, 0, 6, 0)
+        downloads_row.setSpacing(4)
         downloads_row.addWidget(self.nav_downloads_btn, 1)
         self.downloads_badge = QLabel("0")
         self.downloads_badge.setObjectName("NavBadge")
@@ -195,16 +197,15 @@ class MainWindow(QMainWindow):
         downloads_container = QWidget()
         downloads_container.setLayout(downloads_row)
         downloads_container.setObjectName("NavContainer")
+        self._downloads_nav_row = downloads_container
 
         nav_lay.addWidget(self.nav_fetch_btn)
         nav_lay.addWidget(downloads_container)
         nav_lay.addWidget(self.nav_settings_btn)
+        self._nav_indicator.lower()
         side_lay.addWidget(self.nav_container)
 
         side_lay.addStretch(1)
-
-        self._nav_indicator = QFrame(sidebar)
-        self._nav_indicator.setObjectName("NavIndicator")
 
         # --- Account footer ---
         self.sidebar_footer = QFrame()
@@ -314,12 +315,19 @@ class MainWindow(QMainWindow):
     def _on_theme_change_requested(self, theme_name: str) -> None:
         self.apply_theme(theme_name)
 
-    def _on_motion_changed(self, enabled: bool) -> None:
-        set_motion_enabled(not enabled)
+    def _on_motion_changed(self, reduce_motion: bool) -> None:
+        set_motion_enabled(not reduce_motion)
 
     def showEvent(self, event: QShowEvent) -> None:  # noqa: N802 - Qt naming
         super().showEvent(event)
         apply_windows_dark_titlebar(int(self.winId()), self._theme_name == THEME_DARK)
+        QTimer.singleShot(0, self._snap_nav_indicator_safe)
+
+    def _snap_nav_indicator_safe(self) -> None:
+        try:
+            self._move_nav_indicator(instant=True)
+        except RuntimeError:
+            pass
 
     def apply_theme(self, theme_name: str) -> None:
         self._theme_name = theme_name if theme_name in (THEME_DARK, THEME_LIGHT) else THEME_DARK
@@ -332,6 +340,7 @@ class MainWindow(QMainWindow):
         if app is not None:
             app.setStyleSheet(build_stylesheet(self._theme_name))
 
+        self.brand_logo.setPixmap(get_app_logo_pixmap(30, self._theme_name))
         self.api_setup_widget.set_theme(self._theme_name)
         self.auth_widget.set_theme(self._theme_name)
         self.fetch_widget.set_theme(self._theme_name)
@@ -342,12 +351,21 @@ class MainWindow(QMainWindow):
         self.theme_btn.setIcon(
             get_icon(self._theme_icon_name(), color=t.text_secondary, size=17)
         )
-        self._refresh_nav_styles()
+        if self._signed_in_name:
+            self.avatar_label.setPixmap(
+                render_avatar_pixmap(
+                    self._signed_in_name,
+                    bg_color=t.accent,
+                    fg_color="#FFFFFF",
+                    size=32,
+                )
+            )
+        self._refresh_nav_styles(move_indicator=True)
         self._refresh_connection_dot()
         if self.isVisible():
             apply_windows_dark_titlebar(int(self.winId()), self._theme_name == THEME_DARK)
 
-    def _refresh_nav_styles(self) -> None:
+    def _refresh_nav_styles(self, *, move_indicator: bool = True) -> None:
         t = get_tokens(self._theme_name)
         items = (
             (0, self.nav_fetch_btn, "link"),
@@ -359,14 +377,18 @@ class MainWindow(QMainWindow):
             btn.setIcon(
                 get_icon(icon_name, color=t.text if active else t.text_secondary, size=17)
             )
-            btn.setIconSize(btn.iconSize())
-        self._move_nav_indicator(instant=True)
+            if btn.property("active") != active:
+                btn.setProperty("active", active)
+                btn.style().unpolish(btn)
+                btn.style().polish(btn)
+        if move_indicator:
+            self._move_nav_indicator(instant=True)
         self._update_badge_colors()
 
     def _update_badge_colors(self) -> None:
         t = get_tokens(self._theme_name)
         self.downloads_badge.setStyleSheet(
-            f"background-color: {t.primary_bg}; color: {t.primary_text};"
+            f"background-color: {t.accent}; color: #FFFFFF;"
             " border-radius: 9px; font-size: 10px; font-weight: 700;"
         )
         self.connection_dot.setStyleSheet(
@@ -384,34 +406,38 @@ class MainWindow(QMainWindow):
         if container is None:
             self._nav_indicator.hide()
             return
-        pos_in_sidebar = self.nav_container.geometry().topLeft() + container.geometry().topLeft()
-        geo = QRect(
-            pos_in_sidebar.x() + 2,
-            pos_in_sidebar.y(),
-            container.width() - 4,
-            container.height(),
-        )
+        geo = container.geometry()
+        if geo.width() <= 0 or geo.height() <= 0:
+            return
         self._nav_indicator.show()
         self._nav_indicator.lower()
         if instant:
             if self._nav_anim is not None:
-                self._nav_anim.stop()
+                try:
+                    self._nav_anim.stop()
+                except RuntimeError:
+                    pass
                 self._nav_anim = None
             self._nav_indicator.setGeometry(geo)
         else:
-            animate_geometry(
+            self._nav_anim = animate_geometry(
                 self._nav_indicator,
                 geo,
                 duration=_NAV_ANIM_MS,
-                easing=QEasingCurve.Type.OutCubic,
+                easing=QEasingCurve.Type.OutQuart,
             )
 
     def _active_nav_button(self) -> Optional[QWidget]:
-        mapping = {0: self.nav_fetch_btn, 1: self.nav_downloads_btn.parentWidget(), 2: self.nav_settings_btn}
+        mapping = {
+            0: self.nav_fetch_btn,
+            1: self._downloads_nav_row,
+            2: self.nav_settings_btn,
+        }
         return mapping.get(self._active_tab)
 
     def select_tab(self, index: int) -> None:
-        if index != self._active_tab:
+        changed = index != self._active_tab
+        if changed:
             self._active_tab = index
             self.tab_fader.switch_to(index)
             self._move_nav_indicator(instant=False)
@@ -419,7 +445,7 @@ class MainWindow(QMainWindow):
             self.tab_stack.setCurrentIndex(index)
         if index == 2:
             self.settings_widget.load_from_settings()
-        self._refresh_nav_styles()
+        self._refresh_nav_styles(move_indicator=not changed)
 
     def _on_active_count_changed(self, count: int) -> None:
         self._active_downloads = count
@@ -440,6 +466,14 @@ class MainWindow(QMainWindow):
         else:
             self.show_toast(message, kind=kind)
 
+    def _compute_toast_geometry(self) -> QRect:
+        self.toast.adjustSize()
+        width = min(460, max(260, self.toast.sizeHint().width() + 28))
+        height = max(40, self.toast.sizeHint().height())
+        x = max(16, (self.width() - width) // 2)
+        y = max(16, self.height() - height - 24)
+        return QRect(x, y, width, height)
+
     def show_toast(
         self,
         message: str,
@@ -448,24 +482,25 @@ class MainWindow(QMainWindow):
         action_text: str = "",
         action_callback=None,
     ) -> None:
+        # Prepare text/button visibility so sizeHint matches the final pill
+        self.toast.message_label.setText(message)
+        has_action = bool(action_text and action_callback is not None)
+        self.toast.action_btn.setText(action_text if has_action else "")
+        self.toast.action_btn.setVisible(has_action)
+        target_geo = self._compute_toast_geometry()
         self.toast.show_toast(
             message,
             kind=kind,
             action_text=action_text,
             action_callback=action_callback,
             theme_name=self._theme_name,
+            target_geometry=target_geo,
         )
-        self._position_toast()
 
     def _position_toast(self) -> None:
         if not self.toast.isVisible():
             return
-        self.toast.adjustSize()
-        width = min(460, max(260, self.toast.sizeHint().width() + 24))
-        height = self.toast.sizeHint().height()
-        x = max(16, (self.width() - width) // 2)
-        y = max(16, self.height() - height - 24)
-        self.toast.setGeometry(x, y, width, height)
+        self.toast.setGeometry(self._compute_toast_geometry())
 
     def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802 - Qt naming
         super().resizeEvent(event)
@@ -531,13 +566,19 @@ class MainWindow(QMainWindow):
         t = get_tokens(self._theme_name)
         self._signed_in_name = info.display_name
         self.avatar_label.setPixmap(
-            render_avatar_pixmap(info.display_name, bg_color=t.primary_bg, size=32)
+            render_avatar_pixmap(
+                info.display_name,
+                bg_color=t.accent,
+                fg_color="#FFFFFF",
+                size=32,
+            )
         )
         self._update_sidebar_user_elide()
         self.settings_widget.set_account_info(info)
         self.downloads_widget.reload_all()
         self.root_stack.setCurrentIndex(2)
         self.select_tab(0)
+        QTimer.singleShot(0, self._snap_nav_indicator_safe)
         self.show_toast(f"Welcome, {info.display_name}", kind="success")
 
     def _on_logged_out(self) -> None:

@@ -1,23 +1,26 @@
-# TGDrop v1.2.0
+# TGDrop v1.2.1
 
 Portable, cross-platform Telegram Media Downloader built with **Python 3.13**, **Telethon**, **cryptg**, and **PySide6-Essentials**, now wearing a **minimalist Apple / Google / Linear-grade UI** with buttery-smooth transitions.
 
 > **Unofficial Client Notice:** TGDrop is an unofficial desktop tool that uses the official Telegram API. It is not affiliated with Telegram FZ-LLC and does not use official Telegram logos or branding. Your API credentials and login session stay strictly on your device.
 
-## What's New in v1.2.0
+## What's New in v1.2.1
 
-- **Complete minimalist redesign (Dark + Light):** true OLED carbon (`#09090B`) and pure crisp paper (`#FFFFFF`) themes driven by a single `ThemeTokens` source, hairline borders, generous whitespace, floating centered auth/setup cards, and a Sun / Moon theme toggle with live Windows DWM title-bar sync.
-- **Signature hero Fetch composer:** centered rounded composer card with quick-action pill chips (violet / amber / coral / teal icon tints), inline context header (`Direct MTProto`, engine mode), Recent Links popover, and a smooth animated transition into the post / album preview.
-- **Smooth, lag-free transitions:** sliding nav-rail active pill, sliding segmented pills, animated toggles, painted progress bars, fade page transitions, and bottom-center toasts. All animations stop-before-start, clean up their graphics effects on finish, and honour the new **Reduce motion** setting.
-- **Login & API Setup polish:** stable card sizing across Phone -> OTP -> 2FA steps, step indicator dots, in-field eye toggle, inline button spinner (zero width jitter), animated error banners, flood-safe resend countdown, double-submit guards, and keyboard-first flows (Enter / Esc).
-- **Crisp vector icon system:** Lucide-style 1.6px outline SVGs with a DPR-aware cache (razor-sharp on Retina / 4K, zero re-parse on hover), including a clean geometric logo mark with no Telegram branding.
-- **Never-jitter download metrics:** monospace speed / ETA / percentage columns with stable widths, always-visible semantic progress tracks, in-place row updates keyed by `download_id` (no list rebuilds on progress ticks), and clickable error `Details` dialogs.
+A refinement pass over the v1.2.0 minimalist redesign, focused on motion quality, render efficiency, and layout correctness:
+
+- **Refined design system:** electric-azure accent (`#3B82F6`) with dedicated hover states, WCAG-AA-tuned semantic colors (softer danger red on dark, brighter chip tints), azure focus rings, and slimmer 40px inputs / 36px buttons.
+- **New gradient brand mark:** sculpted azure-gradient squircle with a twin-chevron drop + catch-tray glyph (dark and light variants), theme-aware everywhere including the sidebar and floating cards.
+- **Smoother motion everywhere:** 165 ms fades / 175 ms OutQuart geometry, animated height expand/collapse for settings sections and error banners, hover states on AnimatedToggle, indicator snap-on-show for segmented pills and the nav rail, and zero graphics-effect allocation under **Reduce motion**.
+- **Zero-repolish progress ticks:** download rows cache thumbnails, status pills, and elided text, so 200 ms progress ticks no longer trigger disk I/O or QSS re-polishing — the list stays perfectly smooth with dozens of active rows.
+- **Composer focus ring:** the Fetch composer gains a true focus glow driven by an event filter (zero per-keystroke repolish), live selected-size accounting on the action bar, and an engine chip that reflects the real connections-per-file setting.
+- **Login & API Setup layout fixes:** stable card metrics across Phone -> OTP -> 2FA, top-aligned numbered steps with inline copy chips, cross-platform monospace OTP font (system fixed font), theme-aware brand logos, and guarded clipboard / focus callbacks.
+- **Fixes:** the Downloads empty state could flash alongside populated rows on first paint; icon caching is now DPR-capped (1.5x-3.0x) for lower RAM on mixed-DPI setups, and avatars render with guaranteed contrast.
 
 ## Download
 
 Grab the latest build directly below (or browse all versions on the [Releases page](https://github.com/sazindux/TG-Downloader/releases)):
 
-| System | File | Size (v1.2.0) | Notes |
+| System | File | Size (v1.2.1) | Notes |
 | --- | --- | --- | --- |
 | Windows (64-bit) | [TGDrop-windows-x64.zip](https://github.com/sazindux/TG-Downloader/releases/latest/download/TGDrop-windows-x64.zip) | 46.6 MB | Extract the folder and run `TGDrop.exe` |
 | macOS (Apple Silicon) | [TGDrop-macos-arm64.dmg](https://github.com/sazindux/TG-Downloader/releases/latest/download/TGDrop-macos-arm64.dmg) | 39.4 MB | Recommended disk image for M-series Macs |
@@ -79,8 +82,8 @@ Public builds work out of the box with zero repository secrets (users enter thei
 Push a version tag to build Windows, Linux, and macOS artifacts and publish a GitHub Release:
 
 ```bash
-git tag v1.2.0
-git push origin v1.2.0
+git tag v1.2.1
+git push origin v1.2.1
 ```
 
 ## Security & Licensing

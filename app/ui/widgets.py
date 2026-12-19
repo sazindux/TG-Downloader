@@ -1,7 +1,8 @@
 """Reusable custom micro-components painted with QPainter (zero emojis, zero lag).
 
-Every animated widget stops its previous animation before starting a new one
-and never applies heavyweight graphics effects to repeating list rows.
+Every animated widget stops its previous animation before starting a new one,
+respects the global Reduce-motion flag, pauses timers when hidden, and never
+applies heavyweight graphics effects to repeating list rows.
 """
 
 from __future__ import annotations
@@ -11,20 +12,20 @@ from typing import Callable, Optional
 from PySide6.QtCore import (
     Property,
     QEasingCurve,
-    QPointF,
+    QPropertyAnimation,
     QRect,
     QRectF,
     QSize,
     Qt,
-    QPropertyAnimation,
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QAbstractButton,
     QDialog,
     QFrame,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -33,11 +34,16 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.ui.animations import (
+    QWIDGETSIZE_MAX,
+    animate_height,
+    motion_enabled,
+)
 from app.ui.theme import ThemeTokens, get_tokens
 
-TOGGLE_W, TOGGLE_H, HANDLE_D = 44, 24, 18
-SEG_ANIM_MS = 180
-TOGGLE_ANIM_MS = 160
+TOGGLE_W, TOGGLE_H, HANDLE_D = 42, 24, 18
+SEG_ANIM_MS = 175
+TOGGLE_ANIM_MS = 155
 
 
 def _mix(a: QColor, b: QColor, t: float) -> QColor:
@@ -51,7 +57,7 @@ def _mix(a: QColor, b: QColor, t: float) -> QColor:
 
 
 # ---------------------------------------------------------------------------
-# AnimatedToggle - Apple / iOS style pill switch (160ms OutCubic)
+# AnimatedToggle - Apple / Linear style pill switch (155ms OutCubic)
 # ---------------------------------------------------------------------------
 class AnimatedToggle(QAbstractButton):
     """Smooth custom-painted toggle switch."""
@@ -66,6 +72,7 @@ class AnimatedToggle(QAbstractButton):
         super().__init__(parent)
         self._theme_name = theme_name
         self._visual = 1.0 if checked else 0.0
+        self._hovered = False
         self.setCheckable(True)
         self.setChecked(checked)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -86,10 +93,24 @@ class AnimatedToggle(QAbstractButton):
     visual = Property(float, _get_visual, _set_visual)  # type: ignore[arg-type]
 
     def _on_toggled(self, checked: bool) -> None:
+        target = 1.0 if checked else 0.0
         self._anim.stop()
+        if not motion_enabled() or not self.isVisible():
+            self._set_visual(target)
+            return
         self._anim.setStartValue(self._visual)
-        self._anim.setEndValue(1.0 if checked else 0.0)
+        self._anim.setEndValue(target)
         self._anim.start()
+
+    def enterEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
 
     def set_theme(self, theme_name: str) -> None:
         self._theme_name = theme_name
@@ -104,26 +125,32 @@ class AnimatedToggle(QAbstractButton):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
-        track_off = QColor(t.input_pressed)
-        track_on = QColor(t.primary_bg)
+        track_off = QColor(t.hover if self._hovered else t.input_pressed)
+        track_on = QColor(t.accent_hover if self._hovered else t.accent)
         track = _mix(track_off, track_on, v)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(track)
-        painter.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1, self.height() - 1), 12, 12)
 
-        handle_off = QColor(t.text_muted)
-        handle_on = QColor(t.primary_text)
+        border_off = QColor(t.border)
+        border_on = QColor(track_on)
+        pen = QPen(_mix(border_off, border_on, v))
+        pen.setWidthF(1.0)
+        painter.setPen(pen)
+        painter.setBrush(track)
+        painter.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0), 11.5, 11.5)
+
+        handle_off = QColor(t.text_secondary)
+        handle_on = QColor("#FFFFFF")
         handle = _mix(handle_off, handle_on, v)
-        margin = 3.5
-        travel = self.width() - HANDLE_D - margin * 2
+        margin = 3.0
+        travel = self.width() - HANDLE_D - margin * 2.0
         x = margin + travel * v
+        painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(handle)
         painter.drawEllipse(QRectF(x, margin, HANDLE_D, HANDLE_D))
         painter.end()
 
 
 # ---------------------------------------------------------------------------
-# SegmentedPill - sliding active pill indicator (180ms OutCubic)
+# SegmentedPill - sliding active pill indicator (175ms OutQuart)
 # ---------------------------------------------------------------------------
 class SegmentedPill(QFrame):
     """Segmented control with a smooth sliding active pill behind the options."""
@@ -142,10 +169,11 @@ class SegmentedPill(QFrame):
         self._theme_name = theme_name
         self._keys = [key for key, _ in options]
         self._buttons: dict[str, QPushButton] = {}
+        self._current_key = ""
         self._anim: Optional[QPropertyAnimation] = None
 
         self.setObjectName("SegmentHost")
-        self.setFixedHeight(30)
+        self.setFixedHeight(32)
         self.setSizePolicy(self.sizePolicy().horizontalPolicy(), QSizePolicy.Policy.Fixed)
         self._indicator = QFrame(self)
         self._indicator.setObjectName("SegmentIndicator")
@@ -158,31 +186,49 @@ class SegmentedPill(QFrame):
             btn.setObjectName("SegButton")
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setCheckable(True)
-            btn.setFixedHeight(24)
+            btn.setFixedHeight(26)
             btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             btn.clicked.connect(lambda checked=False, k=key: self.set_current(k))
             row.addWidget(btn)
             self._buttons[key] = btn
 
-        # The sliding pill must sit BEHIND the transparent buttons so their
-        # labels stay visible when the active pill slides under them.
         self._indicator.lower()
-        self.set_current(current or (self._keys[0] if self._keys else ""), animate=False)
+        initial = current or (self._keys[0] if self._keys else "")
+        self.set_current(initial, animate=False, emit_signal=False)
 
-    # Keep a stable pill geometry even when size changes
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        super().showEvent(event)
+        QTimer.singleShot(0, self._snap_indicator_safe)
+
+    def _snap_indicator_safe(self) -> None:
+        try:
+            self._move_indicator(instant=True)
+        except RuntimeError:
+            pass
+
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt naming
         super().resizeEvent(event)
         self._move_indicator(instant=True)
 
     def current_key(self) -> str:
+        if self._current_key in self._buttons:
+            return self._current_key
         for key, btn in self._buttons.items():
             if btn.isChecked():
                 return key
         return self._keys[0] if self._keys else ""
 
-    def set_current(self, key: str, *, animate: bool = True) -> None:
+    def set_current(
+        self,
+        key: str,
+        *,
+        animate: bool = True,
+        emit_signal: bool = True,
+    ) -> None:
         if key not in self._buttons:
             key = self._keys[0] if self._keys else ""
+        changed = key != self._current_key
+        self._current_key = key
         for k, btn in self._buttons.items():
             active = k == key
             if btn.isChecked() != active:
@@ -192,7 +238,8 @@ class SegmentedPill(QFrame):
                 btn.style().unpolish(btn)
                 btn.style().polish(btn)
         self._move_indicator(instant=not animate)
-        self.selection_changed.emit(key)
+        if emit_signal and changed:
+            self.selection_changed.emit(key)
 
     def _move_indicator(self, *, instant: bool) -> None:
         key = self.current_key()
@@ -200,10 +247,12 @@ class SegmentedPill(QFrame):
         if btn is None:
             self._indicator.hide()
             return
+        target = btn.geometry()
+        if target.width() <= 0 or target.height() <= 0:
+            return
         self._indicator.show()
         self._indicator.lower()
-        target = QRect(btn.geometry().adjusted(-2, 0, 2, 0))
-        if instant:
+        if instant or not motion_enabled() or not self.isVisible():
             if self._anim is not None:
                 self._anim.stop()
                 self._anim = None
@@ -211,9 +260,14 @@ class SegmentedPill(QFrame):
         else:
             if self._anim is not None:
                 self._anim.stop()
+            current_geo = self._indicator.geometry()
+            if current_geo.width() <= 0:
+                self._indicator.setGeometry(target)
+                return
             self._anim = QPropertyAnimation(self._indicator, b"geometry", self._indicator)
             self._anim.setDuration(SEG_ANIM_MS)
-            self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+            self._anim.setEasingCurve(QEasingCurve.Type.OutQuart)
+            self._anim.setStartValue(current_geo)
             self._anim.setEndValue(target)
             self._anim.start()
 
@@ -228,8 +282,8 @@ class SegmentedPill(QFrame):
 class SmoothProgressBar(QWidget):
     """Rounded progress bar with a smooth interpolated fill and status colors.
 
-    The track is always visible (even at 0% / paused / failed). A subtle
-    indeterminate shimmer appears only when requested (connecting / buffering).
+    The track is always visible (even at 0% / paused / failed). A smooth
+    gradient indeterminate shimmer runs only when visible and requested.
     """
 
     def __init__(self, *, theme_name: str = "dark", parent: Optional[QWidget] = None) -> None:
@@ -244,7 +298,7 @@ class SmoothProgressBar(QWidget):
         self.setMinimumWidth(80)
 
         self._anim = QPropertyAnimation(self, b"displayedValue", self)
-        self._anim.setDuration(220)
+        self._anim.setDuration(200)
         self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
 
         self._shimmer_timer = QTimer(self)
@@ -261,9 +315,12 @@ class SmoothProgressBar(QWidget):
     displayedValue = Property(float, _get_displayed, _set_displayed)  # type: ignore[arg-type]
 
     def set_value(self, percent: float, *, animate: bool = True) -> None:
-        self._value = max(0.0, min(100.0, float(percent)))
+        new_val = max(0.0, min(100.0, float(percent)))
+        if abs(new_val - self._value) < 0.05 and abs(new_val - self._displayed) < 0.05:
+            return
+        self._value = new_val
         self._anim.stop()
-        if animate:
+        if animate and motion_enabled() and self.isVisible():
             self._anim.setStartValue(self._displayed)
             self._anim.setEndValue(self._value)
             self._anim.start()
@@ -279,14 +336,24 @@ class SmoothProgressBar(QWidget):
         if on == self._indeterminate:
             return
         self._indeterminate = on
-        if on:
+        if on and self.isVisible() and motion_enabled():
             self._shimmer_timer.start()
         else:
             self._shimmer_timer.stop()
         self.update()
 
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        super().showEvent(event)
+        if self._indeterminate and motion_enabled() and not self._shimmer_timer.isActive():
+            self._shimmer_timer.start()
+
+    def hideEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        if self._shimmer_timer.isActive():
+            self._shimmer_timer.stop()
+        super().hideEvent(event)
+
     def _on_shimmer_tick(self) -> None:
-        self._shimmer_phase = (self._shimmer_phase + 0.045) % 1.0
+        self._shimmer_phase = (self._shimmer_phase + 0.035) % 1.0
         self.update()
 
     def set_theme(self, theme_name: str) -> None:
@@ -305,31 +372,39 @@ class SmoothProgressBar(QWidget):
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt naming
         t = get_tokens(self._theme_name)
+        w = float(self.width())
+        h = float(self.height())
+        if w <= 0 or h <= 0:
+            return
+
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setPen(Qt.PenStyle.NoPen)
 
-        radius = self.height() / 2.0
+        radius = h / 2.0
         track_path = QPainterPath()
-        track_path.addRoundedRect(QRectF(0, 0, self.width(), self.height()), radius, radius)
+        track_path.addRoundedRect(QRectF(0.0, 0.0, w, h), radius, radius)
         painter.fillPath(track_path, QColor(t.input_pressed))
 
         fill = self._fill_color(t)
+        painter.setClipPath(track_path)
         if self._indeterminate:
-            band_w = max(18.0, self.width() * 0.18)
-            head = self._shimmer_phase * (self.width() + band_w) - band_w
-            band = QRectF(max(0.0, head), 0, band_w, self.height())
-            painter.setClipRect(QRectF(0, 0, self.width(), self.height()))
-            painter.setOpacity(0.55)
-            painter.fillPath(track_path, fill)
-            painter.setOpacity(0.85)
-            painter.fillRect(band, QColor(t.text_muted))
-            painter.setOpacity(1.0)
+            band_w = max(36.0, w * 0.28)
+            head = self._shimmer_phase * (w + band_w) - band_w
+            grad = QLinearGradient(head, 0.0, head + band_w, 0.0)
+            transparent_fill = QColor(fill)
+            transparent_fill.setAlpha(0)
+            peak_fill = QColor(fill)
+            peak_fill.setAlpha(215)
+            grad.setColorAt(0.0, transparent_fill)
+            grad.setColorAt(0.5, peak_fill)
+            grad.setColorAt(1.0, transparent_fill)
+            painter.fillRect(QRectF(0.0, 0.0, w, h), grad)
         else:
-            fill_w = max(0.0, self.width() * (self._displayed / 100.0))
-            if fill_w > 0:
+            fill_w = max(0.0, w * (self._displayed / 100.0))
+            if fill_w > 0.0:
                 fill_path = QPainterPath()
-                fill_path.addRoundedRect(QRectF(0, 0, fill_w, self.height()), radius, radius)
+                fill_path.addRoundedRect(QRectF(0.0, 0.0, fill_w, h), radius, radius)
                 painter.fillPath(fill_path, fill)
         painter.end()
 
@@ -340,8 +415,14 @@ class SmoothProgressBar(QWidget):
 class InlineSpinner(QWidget):
     """Small rotating arc spinner for inline use inside buttons and rows."""
 
-    def __init__(self, *, size: int = 16, color: str = "", theme_name: str = "dark",
-                 parent: Optional[QWidget] = None) -> None:
+    def __init__(
+        self,
+        *,
+        size: int = 16,
+        color: str = "",
+        theme_name: str = "dark",
+        parent: Optional[QWidget] = None,
+    ) -> None:
         super().__init__(parent)
         self._theme_name = theme_name
         self._color = color
@@ -354,20 +435,31 @@ class InlineSpinner(QWidget):
         self._timer.timeout.connect(self._tick)
 
     def _tick(self) -> None:
-        self._angle = (self._angle + 11) % 360
+        self._angle = (self._angle - 12) % 360
         self.update()
 
     def start(self) -> None:
         if not self._running:
             self._running = True
             self.show()
-            self._timer.start()
+            if self.isVisible():
+                self._timer.start()
 
     def stop(self) -> None:
         if self._running:
             self._running = False
             self._timer.stop()
             self.hide()
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        super().showEvent(event)
+        if self._running and not self._timer.isActive():
+            self._timer.start()
+
+    def hideEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        if self._timer.isActive():
+            self._timer.stop()
+        super().hideEvent(event)
 
     def set_color(self, color: str) -> None:
         self._color = color
@@ -381,15 +473,23 @@ class InlineSpinner(QWidget):
         if not self._running:
             return
         t = get_tokens(self._theme_name)
-        color = self._color or t.text
+        color = QColor(self._color or t.text_secondary)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        pen = QPen(QColor(color))
-        pen.setWidthF(2.0)
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        painter.setPen(pen)
-        rect = QRectF(2.5, 2.5, self.width() - 5, self.height() - 5)
-        painter.drawArc(rect, self._angle * 16, 100 * 16)
+        rect = QRectF(2.5, 2.5, self.width() - 5.0, self.height() - 5.0)
+
+        track_color = QColor(color)
+        track_color.setAlpha(55)
+        track_pen = QPen(track_color)
+        track_pen.setWidthF(2.0)
+        painter.setPen(track_pen)
+        painter.drawEllipse(rect)
+
+        arc_pen = QPen(color)
+        arc_pen.setWidthF(2.0)
+        arc_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(arc_pen)
+        painter.drawArc(rect, self._angle * 16, 110 * 16)
         painter.end()
 
 
@@ -496,8 +596,6 @@ class ErrorBanner(QFrame):
         self.text_label.setObjectName("ErrorLabel")
         row.addWidget(self.text_label, 1)
         self.set_hidden()
-
-        self._height_anim: Optional[QPropertyAnimation] = None
         self.refresh_style()
 
     def _refresh_icon(self) -> None:
@@ -521,25 +619,21 @@ class ErrorBanner(QFrame):
         self.setVisible(False)
 
     def show_message(self, message: str) -> None:
+        was_visible = self.isVisible()
         self.text_label.setText(message)
+        self.setMaximumHeight(QWIDGETSIZE_MAX)
         self.setVisible(True)
         self.adjustSize()
-        target = max(36, self.sizeHint().height())
-        self.setMaximumHeight(0)
-        if self._height_anim is not None:
-            self._height_anim.stop()
-            self._height_anim = None
-        self._height_anim = QPropertyAnimation(self, b"maximumHeight", self)
-        self._height_anim.setDuration(180)
-        self._height_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._height_anim.setEndValue(target)
-        self._height_anim.start()
+        if was_visible:
+            return
+        target = max(38, self.sizeHint().height())
+        animate_height(self, target, expand=True, duration=170)
 
     def clear(self) -> None:
-        if self._height_anim is not None:
-            self._height_anim.stop()
-            self._height_anim = None
-        self.set_hidden()
+        if not self.isVisible():
+            self.set_hidden()
+            return
+        animate_height(self, 0, expand=False, duration=140)
 
     def set_theme(self, theme_name: str) -> None:
         self._theme_name = theme_name
@@ -552,13 +646,23 @@ class ErrorBanner(QFrame):
 class SpinnerButton(QPushButton):
     """Primary button hosting an inline rotating spinner (no width jitter)."""
 
-    def __init__(self, text: str, *, theme_name: str = "dark",
-                 parent: Optional[QWidget] = None) -> None:
+    def __init__(
+        self,
+        text: str,
+        *,
+        theme_name: str = "dark",
+        parent: Optional[QWidget] = None,
+    ) -> None:
         super().__init__(text, parent)
+        self._theme_name = theme_name
         self.setObjectName("PrimaryButton")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._spinner = InlineSpinner(size=16, color=None, theme_name=theme_name, parent=self)
-        self._spinner.set_color(_resolved_spinner_color(theme_name))
+        self._spinner = InlineSpinner(
+            size=16,
+            color=_resolved_spinner_color(theme_name),
+            theme_name=theme_name,
+            parent=self,
+        )
         self._spinner.hide()
         self._busy = False
 
@@ -567,24 +671,34 @@ class SpinnerButton(QPushButton):
         if text is not None:
             self.setText(text)
         if busy:
-            self._spinner.setGeometry(self.width() - 26, (self.height() - 16) // 2, 16, 16)
+            self._position_spinner()
             self._spinner.start()
         else:
             self._spinner.stop()
         self.setEnabled(not busy)
 
+    def _position_spinner(self) -> None:
+        self._spinner.setGeometry(
+            max(6, self.width() - 26),
+            max(0, (self.height() - 16) // 2),
+            16,
+            16,
+        )
+
     def set_theme(self, theme_name: str) -> None:
+        self._theme_name = theme_name
+        self._spinner.set_theme(theme_name)
         self._spinner.set_color(_resolved_spinner_color(theme_name))
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt naming
         super().resizeEvent(event)
-        if self._spinner.isVisible():
-            self._spinner.setGeometry(self.width() - 26, (self.height() - 16) // 2, 16, 16)
+        if self._busy or self._spinner.isVisible():
+            self._position_spinner()
 
 
 def _resolved_spinner_color(theme_name: str) -> str:
-    """Spinner ink contrasting the monochrome primary button."""
-    return "#09090B" if theme_name != "dark" else "#09090B"
+    """Spinner ink contrasting cleanly with the disabled primary button fill."""
+    return get_tokens(theme_name).text_secondary
 
 
 # ---------------------------------------------------------------------------
@@ -624,6 +738,25 @@ class ToastBanner(QFrame):
         self._anim: Optional[QPropertyAnimation] = None
         self._fade: Optional[QPropertyAnimation] = None
 
+    def _stop_toast_anims(self) -> None:
+        if self._anim is not None:
+            try:
+                self._anim.stop()
+            except RuntimeError:
+                pass
+            self._anim = None
+        if self._fade is not None:
+            try:
+                self._fade.stop()
+            except RuntimeError:
+                pass
+            self._fade = None
+        try:
+            if self.graphicsEffect() is not None:
+                self.setGraphicsEffect(None)
+        except RuntimeError:
+            pass
+
     def show_toast(
         self,
         message: str,
@@ -634,13 +767,15 @@ class ToastBanner(QFrame):
         duration_ms: int = 3800,
         palette: Optional[ThemeTokens] = None,
         theme_name: str = "dark",
+        target_geometry: Optional[QRect] = None,
     ) -> None:
         t = palette if isinstance(palette, ThemeTokens) else get_tokens(theme_name)
-        border = {
+        accent_color = {
             "success": t.success,
             "warning": t.warning,
             "error": t.danger,
-        }.get(kind, t.toast_border)
+        }.get(kind, t.accent)
+        border = accent_color if kind in ("success", "warning", "error") else t.toast_border
         self.setStyleSheet(
             "QFrame#ToastBanner {"
             f" background-color: {t.toast_bg};"
@@ -648,7 +783,7 @@ class ToastBanner(QFrame):
             " border-radius: 12px; }"
         )
         self.dot.setStyleSheet(
-            f"background-color: {border}; border-radius: 4px; border: none;"
+            f"background-color: {accent_color}; border-radius: 4px; border: none;"
         )
         self.message_label.setText(message)
         self._callback = action_callback
@@ -658,49 +793,79 @@ class ToastBanner(QFrame):
         else:
             self.action_btn.setVisible(False)
 
+        self._stop_toast_anims()
+        self.adjustSize()
+        if target_geometry is not None:
+            self.setGeometry(target_geometry)
+
         self.setVisible(True)
         self.raise_()
         self._timer.start(duration_ms)
 
-        # Smooth slide-up + fade-in; stop any prior animation first.
-        if self._anim is not None:
-            self._anim.stop()
-            self._anim = None
-        if self._fade is not None:
-            self._fade.stop()
-            self._fade = None
-        self.setGraphicsEffect(None)
+        if not motion_enabled():
+            return
 
-        end_geom = self.geometry()
-        start_geom = end_geom.translated(0, 12)
+        end_geom = QRect(target_geometry) if target_geometry is not None else self.geometry()
+        start_geom = end_geom.translated(0, 14)
         self._anim = QPropertyAnimation(self, b"geometry", self)
         self._anim.setDuration(180)
-        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._anim.setEasingCurve(QEasingCurve.Type.OutQuart)
         self._anim.setStartValue(start_geom)
         self._anim.setEndValue(end_geom)
         self._anim.start()
 
-        from PySide6.QtWidgets import QGraphicsOpacityEffect
-
         effect = QGraphicsOpacityEffect(self)
         self.setGraphicsEffect(effect)
         effect.setOpacity(0.0)
-        self._fade = QPropertyAnimation(effect, b"opacity", self)
-        self._fade.setDuration(180)
-        self._fade.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._fade.setStartValue(0.0)
-        self._fade.setEndValue(1.0)
-        self._fade.finished.connect(lambda: self.setGraphicsEffect(None))
-        self._fade.start()
+        fade = QPropertyAnimation(effect, b"opacity", self)
+        fade.setDuration(180)
+        fade.setEasingCurve(QEasingCurve.Type.OutCubic)
+        fade.setStartValue(0.0)
+        fade.setEndValue(1.0)
+
+        def _clear_fade() -> None:
+            try:
+                if self._fade is fade:
+                    self._fade = None
+                    self.setGraphicsEffect(None)
+            except RuntimeError:
+                pass
+
+        fade.finished.connect(_clear_fade)
+        self._fade = fade
+        fade.start()
 
     def _auto_hide(self) -> None:
-        self.setVisible(False)
-        self.setGraphicsEffect(None)
+        self._stop_toast_anims()
+        if not motion_enabled() or not self.isVisible():
+            self.setVisible(False)
+            return
+        effect = QGraphicsOpacityEffect(self)
+        self.setGraphicsEffect(effect)
+        effect.setOpacity(1.0)
+        fade = QPropertyAnimation(effect, b"opacity", self)
+        fade.setDuration(140)
+        fade.setEasingCurve(QEasingCurve.Type.InCubic)
+        fade.setStartValue(1.0)
+        fade.setEndValue(0.0)
+
+        def _finish_hide() -> None:
+            try:
+                if self._fade is fade:
+                    self._fade = None
+                    self.setVisible(False)
+                    self.setGraphicsEffect(None)
+            except RuntimeError:
+                pass
+
+        fade.finished.connect(_finish_hide)
+        self._fade = fade
+        fade.start()
 
     def _on_action_clicked(self) -> None:
         self._timer.stop()
+        self._stop_toast_anims()
         self.setVisible(False)
-        self.setGraphicsEffect(None)
         if self._callback is not None:
             cb = self._callback
             self._callback = None

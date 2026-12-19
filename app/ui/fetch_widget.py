@@ -1,8 +1,8 @@
 """TGDrop v1.2.0 Fetch tab: centered hero composer, quick-action pills, post preview.
 
-Directly inspired by the minimalist AI-prompt reference: an airy centered
-rounded composer card with a tool row and quick-action chips, transitioning
-smoothly into a full post / album preview with caption and media selection.
+Airy centered rounded composer card with a clean borderless link input,
+focus-ring glow, quick-action chips, and smooth post / album preview with
+live selected-size accounting.
 """
 
 from __future__ import annotations
@@ -11,14 +11,13 @@ import asyncio
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QGuiApplication, QIcon, QPixmap
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QGuiApplication, QIcon, QPixmap, QResizeEvent
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QFileDialog,
     QFrame,
-    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -59,6 +58,7 @@ class MediaItemRow(QFrame):
         super().__init__(parent)
         self.item = item
         self._theme_name = theme_name
+        self._full_name = item.file_name
         self.setObjectName("SubCard")
 
         layout = QHBoxLayout(self)
@@ -84,15 +84,16 @@ class MediaItemRow(QFrame):
         self.name_label.setStyleSheet("font-weight: 600;")
         self.name_label.setMinimumHeight(22)
         self.name_label.setWordWrap(False)
+        self.name_label.setToolTip(item.file_name)
         name_row.addWidget(self.name_label, 1)
 
         t = get_tokens(self._theme_name)
-        type_pill = StatusPill(
+        self.type_pill = StatusPill(
             item.media_type.value.replace("_", " ").upper(),
             bg_color=t.input_bg,
             fg_color=t.text_secondary,
         )
-        name_row.addWidget(type_pill)
+        name_row.addWidget(self.type_pill)
         info_col.addLayout(name_row)
 
         meta_parts: list[str] = []
@@ -118,15 +119,26 @@ class MediaItemRow(QFrame):
         self.download_btn.clicked.connect(lambda: self.download_clicked.emit(self.item))
         layout.addWidget(self.download_btn)
 
+    def _elide_name(self) -> None:
+        avail = max(120, self.name_label.width() - 4)
+        elided = self.name_label.fontMetrics().elidedText(
+            self._full_name, Qt.TextElideMode.ElideRight, avail
+        )
+        self.name_label.setText(elided)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802 - Qt naming
+        super().resizeEvent(event)
+        self._elide_name()
+
     def _load_thumb(self) -> None:
         t = get_tokens(self._theme_name)
+        self.thumb_label.setStyleSheet(
+            f"background-color: {t.input_bg}; border: 1px solid {t.border};"
+            " border-radius: 10px;"
+        )
         if self.item.thumb_path and Path(self.item.thumb_path).exists():
             px = QPixmap(self.item.thumb_path)
             if not px.isNull():
-                self.thumb_label.setStyleSheet(
-                    f"background-color: {t.input_bg}; border: 1px solid {t.border};"
-                    " border-radius: 10px;"
-                )
                 scaled = px.scaled(
                     44,
                     44,
@@ -135,15 +147,13 @@ class MediaItemRow(QFrame):
                 )
                 self.thumb_label.setPixmap(scaled)
                 return
-        self.thumb_label.setStyleSheet(
-            f"background-color: {t.input_bg}; border: 1px solid {t.border};"
-            " border-radius: 10px;"
-        )
         icon_key = media_type_icon_name(self.item.media_type.value)
         self.thumb_label.setPixmap(get_icon(icon_key, color=t.text_secondary, size=22).pixmap(22, 22))
 
     def set_theme(self, theme_name: str) -> None:
         self._theme_name = theme_name
+        t = get_tokens(theme_name)
+        self.type_pill.apply_colors(t.input_bg, t.text_secondary)
         self._load_thumb()
 
 
@@ -175,6 +185,8 @@ class FetchWidget(QWidget):
         self._current_post: Optional[PostItem] = None
         self._media_rows: list[MediaItemRow] = []
         self._album_mode = False
+        self._composer_focused = False
+        self._size_lbl: Optional[QLabel] = None
 
         self._build_ui()
 
@@ -191,15 +203,15 @@ class FetchWidget(QWidget):
         header = QHBoxLayout()
         header.setSpacing(10)
 
-        shield_lbl = QLabel()
-        shield_lbl.setPixmap(get_icon("shield", color=t.text_secondary, size=15).pixmap(15, 15))
-        header.addWidget(shield_lbl)
+        self.shield_lbl = QLabel()
+        self.shield_lbl.setPixmap(get_icon("shield", color=t.text_secondary, size=15).pixmap(15, 15))
+        header.addWidget(self.shield_lbl)
         self.direct_label = QLabel("Direct MTProto")
         self.direct_label.setObjectName("MutedLabel")
         header.addWidget(self.direct_label)
 
         header.addWidget(make_hairline(vertical=True))
-        self.engine_label = QLabel("4 conn")
+        self.engine_label = QLabel(f"{self.config_manager.settings.connections_per_file} conn")
         self.engine_label.setObjectName("MutedLabel")
         header.addWidget(self.engine_label)
 
@@ -219,11 +231,11 @@ class FetchWidget(QWidget):
 
         root.addLayout(header)
 
-        # --- Central rounded composer card (reference hero) ---
+        # --- Central rounded composer card ---
         self.composer = QFrame()
         self.composer.setObjectName("ComposerCard")
         composer_lay = QVBoxLayout(self.composer)
-        composer_lay.setContentsMargins(16, 14, 16, 12)
+        composer_lay.setContentsMargins(16, 12, 14, 12)
         composer_lay.setSpacing(10)
 
         input_row = QHBoxLayout()
@@ -233,18 +245,21 @@ class FetchWidget(QWidget):
         self.url_input.setObjectName("LinkInput")
         self.url_input.setPlaceholderText("Paste a Telegram post link (t.me/...)")
         self.url_input.returnPressed.connect(lambda: self._trigger_fetch())
-        self.url_input.textChanged.connect(self._on_link_text_changed)
+        self.url_input.installEventFilter(self)
         input_row.addWidget(self.url_input, 1)
 
-        self.fetch_icon_btn = IconButton(
-            "arrow-up", "Fetch", color=t.primary_text, fixed_size=36, flat=True
-        )
-        self.fetch_icon_btn.setStyleSheet(
-            f"background-color: {t.primary_bg}; border: none; border-radius: 10px;"
-        )
+        self.fetch_icon_btn = QPushButton()
+        self.fetch_icon_btn.setObjectName("ComposerSubmitButton")
+        self.fetch_icon_btn.setToolTip("Fetch post")
+        self.fetch_icon_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.fetch_icon_btn.setFixedSize(36, 36)
+        self.fetch_icon_btn.setIconSize(QSize(18, 18))
+        self.fetch_icon_btn.setIcon(get_icon("arrow-up", color=t.primary_text, size=18))
         self.fetch_icon_btn.clicked.connect(lambda: self._trigger_fetch())
         input_row.addWidget(self.fetch_icon_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         composer_lay.addLayout(input_row)
+
+        composer_lay.addWidget(make_hairline())
 
         tool_row = QHBoxLayout()
         tool_row.setSpacing(8)
@@ -286,14 +301,14 @@ class FetchWidget(QWidget):
         tool_row.addStretch(1)
 
         self.fetch_btn = SpinnerButton("Fetch", theme_name=self._theme_name)
-        self.fetch_btn.setMinimumWidth(110)
+        self.fetch_btn.setMinimumWidth(112)
         self.fetch_btn.clicked.connect(lambda: self._trigger_fetch())
         tool_row.addWidget(self.fetch_btn)
 
         composer_lay.addLayout(tool_row)
         root.addWidget(self.composer)
 
-        # --- Quick-action pill row (reference screenshot strip) ---
+        # --- Quick-action pill row ---
         pills_row = QHBoxLayout()
         pills_row.setSpacing(8)
         pills_row.addStretch(1)
@@ -345,6 +360,24 @@ class FetchWidget(QWidget):
         root.addWidget(self.scroll, 1)
 
     # ------------------------------------------------------------------
+    # Event filter for true composer focus ring (zero per-keystroke repolish)
+    # ------------------------------------------------------------------
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt naming
+        if watched is self.url_input:
+            etype = event.type()
+            if etype == QEvent.Type.FocusIn and not self._composer_focused:
+                self._set_composer_focused(True)
+            elif etype == QEvent.Type.FocusOut and self._composer_focused:
+                self._set_composer_focused(False)
+        return super().eventFilter(watched, event)
+
+    def _set_composer_focused(self, focused: bool) -> None:
+        self._composer_focused = focused
+        self.composer.setProperty("focused", "true" if focused else "false")
+        self.composer.style().unpolish(self.composer)
+        self.composer.style().polish(self.composer)
+
+    # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
     def _quick_chip(self, label: str, tint_key: str, handler) -> QPushButton:
@@ -370,18 +403,16 @@ class FetchWidget(QWidget):
 
     def _update_engine_label(self) -> None:
         if self._album_mode:
-            self.engine_label.setText("Album mode")
+            self.engine_label.setText(f"{self._selected_connections()} conn  ·  Album mode")
         else:
             self.engine_label.setText(f"{self._selected_connections()} conn")
 
     def _on_album_toggled(self, checked: bool) -> None:
         self._album_mode = checked
+        self.album_toggle.setProperty("active", checked)
+        self.album_toggle.style().unpolish(self.album_toggle)
+        self.album_toggle.style().polish(self.album_toggle)
         self._update_engine_label()
-
-    def _on_link_text_changed(self, text: str) -> None:
-        self.composer.setProperty("focused", "true" if text.strip() else "false")
-        self.composer.style().unpolish(self.composer)
-        self.composer.style().polish(self.composer)
 
     def _on_paste(self) -> None:
         cb = QGuiApplication.clipboard()
@@ -443,14 +474,12 @@ class FetchWidget(QWidget):
     def set_theme(self, theme_name: str) -> None:
         self._theme_name = theme_name
         t = get_tokens(theme_name)
+        self.shield_lbl.setPixmap(get_icon("shield", color=t.text_secondary, size=15).pixmap(15, 15))
         self.recent_btn.set_icon_color(t.text_secondary)
         self.settings_btn.set_icon_color(t.text_secondary)
         self.paste_btn.set_icon_color(t.text_secondary)
         self.clear_btn.set_icon_color(t.text_secondary)
-        self.fetch_icon_btn.set_icon_color(t.primary_text)
-        self.fetch_icon_btn.setStyleSheet(
-            f"background-color: {t.primary_bg}; border: none; border-radius: 10px;"
-        )
+        self.fetch_icon_btn.setIcon(get_icon("arrow-up", color=t.primary_text, size=18))
         self.fetch_btn.set_theme(theme_name)
         self.album_toggle.setIcon(QIcon())
         for chip, tint in (
@@ -467,11 +496,11 @@ class FetchWidget(QWidget):
 
     def _clear_preview(self) -> None:
         self._media_rows.clear()
+        self._size_lbl = None
         while self.preview_layout.count():
             child = self.preview_layout.takeAt(0)
             widget = child.widget()
             if widget is not None:
-                # Unparent immediately so no ghost remains before deferred deletion.
                 widget.setParent(None)
                 widget.deleteLater()
 
@@ -482,7 +511,7 @@ class FetchWidget(QWidget):
 
         empty = QWidget()
         lay = QVBoxLayout(empty)
-        lay.setContentsMargins(28, 56, 28, 56)
+        lay.setContentsMargins(28, 52, 28, 52)
         lay.setSpacing(10)
         lay.addStretch(1)
 
@@ -491,7 +520,7 @@ class FetchWidget(QWidget):
         icon_lbl.setPixmap(get_icon("link", color=t.text_muted, size=36).pixmap(36, 36))
         lay.addWidget(icon_lbl)
 
-        h = QLabel("Ask anything about a Telegram post")
+        h = QLabel("Fetch any Telegram post or album")
         h.setObjectName("SectionTitle")
         h.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lay.addWidget(h)
@@ -513,9 +542,11 @@ class FetchWidget(QWidget):
         if not message:
             self.status_label.setVisible(False)
             return
-        self.status_label.setObjectName("ErrorLabel" if is_error else "MutedLabel")
-        self.status_label.style().unpolish(self.status_label)
-        self.status_label.style().polish(self.status_label)
+        new_obj = "ErrorLabel" if is_error else "MutedLabel"
+        if self.status_label.objectName() != new_obj:
+            self.status_label.setObjectName(new_obj)
+            self.status_label.style().unpolish(self.status_label)
+            self.status_label.style().polish(self.status_label)
         self.status_label.setText(message)
         self.status_label.setVisible(True)
 
@@ -533,6 +564,7 @@ class FetchWidget(QWidget):
             return
 
         self.fetch_btn.set_busy(True, text="Fetching...")
+        self.fetch_icon_btn.setEnabled(False)
         self._set_status("Resolving Telegram post and metadata...", is_error=False)
 
         try:
@@ -550,6 +582,7 @@ class FetchWidget(QWidget):
             self._set_status(f"Unexpected error: {exc}", is_error=True)
         finally:
             self.fetch_btn.set_busy(False, text="Fetch")
+            self.fetch_icon_btn.setEnabled(True)
 
     def _render_post(self, post: PostItem, *, animate: bool = True) -> None:
         from app.ui.animations import fade_in
@@ -657,10 +690,11 @@ class FetchWidget(QWidget):
             for media in post.media_items:
                 row = MediaItemRow(media, theme_name=self._theme_name)
                 row.download_clicked.connect(self._download_single)
+                row.checkbox.toggled.connect(self._update_selected_summary)
                 self._media_rows.append(row)
                 self.preview_layout.addWidget(row)
 
-            # Sticky action bar
+            # Action bar
             action_bar = QFrame()
             action_bar.setObjectName("SubCard")
             ab_lay = QHBoxLayout(action_bar)
@@ -681,27 +715,36 @@ class FetchWidget(QWidget):
 
             ab_lay.addStretch(1)
 
-            size_note = (
-                f"Selected size: {format_bytes(post.total_size)}"
-                if post.total_size > 0
-                else ""
-            )
-            if size_note:
-                size_lbl = QLabel(size_note)
-                size_lbl.setObjectName("MutedLabel")
-                ab_lay.addWidget(size_lbl)
+            self._size_lbl = QLabel("")
+            self._size_lbl.setObjectName("MutedLabel")
+            ab_lay.addWidget(self._size_lbl)
 
             dl_selected_btn = SpinnerButton("Download Selected", theme_name=self._theme_name)
-            dl_selected_btn.setMinimumWidth(150)
+            dl_selected_btn.setMinimumWidth(156)
             dl_selected_btn.clicked.connect(self._download_selected)
             self.dl_selected_btn = dl_selected_btn
             ab_lay.addWidget(dl_selected_btn)
 
             self.preview_layout.addWidget(action_bar)
+            self._update_selected_summary()
 
         self.preview_layout.addStretch(1)
         if animate:
-            fade_in(self.preview_host, duration=200)
+            fade_in(self.preview_host, duration=180)
+
+    def _update_selected_summary(self) -> None:
+        selected = [row.item for row in self._media_rows if row.checkbox.isChecked()]
+        total_bytes = sum(max(0, item.file_size) for item in selected)
+        if self._size_lbl is not None:
+            if not selected:
+                self._size_lbl.setText("0 selected")
+            elif total_bytes > 0:
+                self._size_lbl.setText(f"{len(selected)} selected  ·  {format_bytes(total_bytes)}")
+            else:
+                self._size_lbl.setText(f"{len(selected)} selected")
+        btn = getattr(self, "dl_selected_btn", None)
+        if btn is not None and not getattr(btn, "_busy", False):
+            btn.setEnabled(bool(selected))
 
     def _fetch_full_album(self) -> None:
         self._album_mode = True
@@ -709,8 +752,6 @@ class FetchWidget(QWidget):
         asyncio.create_task(self._do_fetch())
 
     def _reset_to_hero(self) -> None:
-        from app.ui.animations import fade_in
-
         self._current_post = None
         self._render_empty_state()
         self.url_input.setFocus()
@@ -732,7 +773,14 @@ class FetchWidget(QWidget):
         QGuiApplication.clipboard().setText(text)
         original = btn.text()
         btn.setText("Copied")
-        QTimer.singleShot(1500, lambda: btn.setText(original))
+
+        def _restore() -> None:
+            try:
+                btn.setText(original)
+            except RuntimeError:
+                pass
+
+        QTimer.singleShot(1500, _restore)
 
     def _save_caption_txt(self, post: PostItem) -> None:
         default_dir = self.config_manager.get_download_dir()
@@ -784,4 +832,7 @@ class FetchWidget(QWidget):
         finally:
             btn = getattr(self, "dl_selected_btn", None)
             if btn is not None:
-                btn.set_busy(False, text="Download Selected")
+                try:
+                    btn.set_busy(False, text="Download Selected")
+                except RuntimeError:
+                    pass

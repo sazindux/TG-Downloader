@@ -26,8 +26,8 @@ SPACE_6 = 24
 SPACE_8 = 32
 
 # Standard control metrics
-INPUT_HEIGHT = 44
-BUTTON_HEIGHT = 40
+INPUT_HEIGHT = 40
+BUTTON_HEIGHT = 36
 CHIP_HEIGHT = 32
 HAIRLINE = "#E5E7EB"
 
@@ -61,8 +61,9 @@ class ThemeTokens:
     primary_hover: str
     primary_text: str          # text on primary background
 
-    # High-emphasis progress / active accent (refined blue)
+    # High-emphasis progress / active accent (refined azure)
     accent: str                # progress fill / active states
+    accent_hover: str          # hover state for accent buttons
     accent_soft: str           # soft tinted pill background for accent states
 
     # Restrained semantic accents
@@ -89,81 +90,83 @@ class ThemeTokens:
 
 DARK_TOKENS = ThemeTokens(
     name=THEME_DARK,
-    # Surfaces - true OLED carbon, never navy
+    # Surfaces - true OLED carbon with subtle slate elevation
     bg="#09090B",
     surface="#0E0E11",
-    card="#121215",
-    input_bg="#18181C",
-    input_pressed="#202026",
-    hover="#1C1C21",
+    card="#131317",
+    input_bg="#1A1A20",
+    input_pressed="#23232B",
+    hover="#1E1E25",
     # Lines
-    border="#242429",
-    divider="#1B1B20",
-    focus_ring="#52525B",
+    border="#27272E",
+    divider="#1D1D24",
+    focus_ring="#3B82F6",
     # Text
     text="#F4F4F5",
     text_secondary="#A1A1AA",
     text_muted="#71717A",
-    # Primary action - sleek monochrome
+    # Primary action - crisp monochrome ink
     primary_bg="#F4F4F5",
     primary_hover="#E4E4E7",
     primary_text="#09090B",
-    # High-emphasis accent
+    # High-emphasis accent - electric azure
     accent="#3B82F6",
-    accent_soft="#101828",
-    # Semantic accents
+    accent_hover="#2563EB",
+    accent_soft="#172554",
+    # Semantic accents (WCAG AA contrast on dark surfaces)
     downloading="#3B82F6",
     success="#22C55E",
-    success_soft="#0C1F16",
+    success_soft="#052E16",
     warning="#F59E0B",
-    warning_soft="#231703",
-    danger="#EF4444",
-    danger_soft="#271012",
+    warning_soft="#2A1B04",
+    danger="#F87171",
+    danger_soft="#2D1215",
     queued="#71717A",
     # Quick-action chip tints
-    tint_violet="#8B5CF6",
-    tint_amber="#F59E0B",
-    tint_coral="#F43F5E",
-    tint_teal="#14B8A6",
+    tint_violet="#A78BFA",
+    tint_amber="#FBBF24",
+    tint_coral="#FB7185",
+    tint_teal="#2DD4BF",
     # Components
-    toast_bg="#18181C",
-    toast_border="#2E2E33",
-    scrollbar_handle="#2E2E33",
+    toast_bg="#18181D",
+    toast_border="#2E2E36",
+    scrollbar_handle="#34343D",
 )
 
 LIGHT_TOKENS = ThemeTokens(
     name=THEME_LIGHT,
-    # Surfaces - pure crisp paper
+    # Surfaces - pure crisp paper + subtle cool sidebar
     bg="#FFFFFF",
-    surface="#F8F9FA",
+    surface="#F6F7F9",
     card="#FFFFFF",
-    input_bg="#F3F4F6",
-    input_pressed="#ECEEF1",
-    hover="#F3F4F6",
+    input_bg="#F1F3F5",
+    input_pressed="#E6E8EC",
+    hover="#F1F3F5",
     # Lines
     border="#E5E7EB",
-    divider="#F0F1F3",
-    focus_ring="#18181B",
+    divider="#ECEEF1",
+    focus_ring="#2563EB",
     # Text
-    text="#111827",
-    text_secondary="#6B7280",
-    text_muted="#9CA3AF",
-    # Primary action - monochrome ink
-    primary_bg="#111827",
-    primary_hover="#27272A",
+    text="#0F172A",
+    text_secondary="#525B6B",
+    text_muted="#8C95A6",
+    # Primary action - deep slate ink
+    primary_bg="#0F172A",
+    primary_hover="#1E293B",
     primary_text="#FFFFFF",
-    # High-emphasis accent
+    # High-emphasis accent - cobalt blue
     accent="#2563EB",
-    accent_soft="#EFF5FF",
+    accent_hover="#1D4ED8",
+    accent_soft="#DBEAFE",
     # Semantic accents
     downloading="#2563EB",
-    success="#16A34A",
-    success_soft="#EAF7EF",
-    warning="#D97706",
-    warning_soft="#FEF6E7",
+    success="#15803D",
+    success_soft="#DCFCE7",
+    warning="#B45309",
+    warning_soft="#FEF3C7",
     danger="#DC2626",
-    danger_soft="#FDEDED",
-    queued="#9CA3AF",
+    danger_soft="#FEE2E2",
+    queued="#94A3B8",
     # Quick-action chip tints
     tint_violet="#7C3AED",
     tint_amber="#D97706",
@@ -172,7 +175,7 @@ LIGHT_TOKENS = ThemeTokens(
     # Components
     toast_bg="#FFFFFF",
     toast_border="#E5E7EB",
-    scrollbar_handle="#E5E7EB",
+    scrollbar_handle="#D1D5DB",
 )
 
 _TOKENS = {THEME_DARK: DARK_TOKENS, THEME_LIGHT: LIGHT_TOKENS}
@@ -233,17 +236,18 @@ def build_stylesheet(theme_name: str = THEME_DARK) -> str:
 /* ===== TGDrop v1.2.0 minimalist design system ({t.name}) ===== */
 
 QWidget {{
-    background-color: {t.bg};
+    background-color: transparent;
     color: {t.text};
     font-family: {fonts};
     font-size: 13px;
 }}
 
-QMainWindow, QDialog {{
+QMainWindow, QDialog, QMessageBox {{
     background-color: {t.bg};
+    color: {t.text};
 }}
 
-/* Stacked pages must never paint their own band over cards */
+/* Stacked pages stay transparent over the canvas */
 QStackedWidget {{
     background-color: transparent;
 }}
@@ -257,7 +261,8 @@ QToolTip {{
     color: {t.text};
     border: 1px solid {t.border};
     border-radius: 6px;
-    padding: 6px 10px;
+    padding: 5px 10px;
+    font-size: 12px;
 }}
 
 /* ----- Surfaces ----- */
@@ -287,7 +292,7 @@ QFrame#SubCard {{
 QFrame#ComposerCard {{
     background-color: {t.card};
     border: 1px solid {t.border};
-    border-radius: 18px;
+    border-radius: 16px;
 }}
 
 QFrame#ComposerCard[focused="true"] {{
@@ -306,7 +311,9 @@ QFrame#Hairline {{
     max-height: 1px;
 }}
 
-QLabel {{ background-color: transparent; }}
+QLabel {{
+    background-color: transparent;
+}}
 
 QLabel#TitleLabel {{
     font-size: 19px;
@@ -355,8 +362,8 @@ QLabel#VersionPill {{
     color: {t.text_muted};
     background-color: {t.input_bg};
     border: 1px solid {t.border};
-    border-radius: 9px;
-    padding: 1px 8px;
+    border-radius: 8px;
+    padding: 1px 7px;
     font-size: 10px;
     font-weight: 600;
 }}
@@ -370,17 +377,17 @@ QLabel#StepDot {{
 }}
 
 QLabel#StepDot[done="true"] {{
-    background-color: {t.text};
-    border: 1px solid {t.text};
+    background-color: {t.success};
+    border: 1px solid {t.success};
 }}
 
 QLabel#StepDot[current="true"] {{
-    background-color: {t.text};
-    border: 1px solid {t.text};
+    background-color: {t.accent};
+    border: 1px solid {t.accent};
 }}
 
 QLabel#StepCircle {{
-    background-color: transparent;
+    background-color: {t.input_bg};
     border: 1px solid {t.border};
     border-radius: 11px;
     color: {t.text_secondary};
@@ -395,27 +402,43 @@ QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QComboBox {{
     color: {t.text};
     border: 1px solid {t.border};
     border-radius: 10px;
-    padding: 0px 14px;
+    padding: 0px 12px;
     selection-background-color: {t.accent};
-    selection-color: {t.primary_text};
+    selection-color: #FFFFFF;
 }}
 
 QPlainTextEdit, QTextEdit {{
     padding: 10px 14px;
 }}
 
-QLineEdit {{ min-height: {INPUT_HEIGHT - 16}px; }}
+QLineEdit, QSpinBox, QComboBox {{
+    min-height: 36px;
+}}
 
 QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QSpinBox:focus, QComboBox:focus {{
     border: 1px solid {t.focus_ring};
     background-color: {t.card};
 }}
 
+QLineEdit#LinkInput {{
+    background-color: transparent;
+    border: none;
+    border-radius: 8px;
+    padding: 4px 6px;
+    font-size: 14px;
+    min-height: 34px;
+}}
+
+QLineEdit#LinkInput:focus {{
+    background-color: transparent;
+    border: none;
+}}
+
 QLineEdit[invalid="true"] {{
     border: 1px solid {t.danger};
 }}
 
-QLineEdit:disabled, QPlainTextEdit:disabled {{
+QLineEdit:disabled, QPlainTextEdit:disabled, QSpinBox:disabled, QComboBox:disabled {{
     color: {t.text_muted};
 }}
 
@@ -424,26 +447,55 @@ QComboBox::drop-down {{
     width: 26px;
 }}
 
+QComboBox::down-arrow {{
+    width: 8px;
+    height: 8px;
+    border-left: 2px solid {t.text_secondary};
+    border-bottom: 2px solid {t.text_secondary};
+    margin-right: 8px;
+}}
+
 QComboBox QAbstractItemView {{
     background-color: {t.card};
     color: {t.text};
     border: 1px solid {t.border};
     border-radius: 10px;
     padding: 4px;
-    selection-background-color: {t.input_bg};
+    selection-background-color: {t.hover};
     selection-color: {t.text};
     outline: none;
 }}
 
-QSpinBox::up-button, QSpinBox::down-button {{
-    background-color: {t.input_bg};
-    border: none;
-    width: 18px;
+QComboBox QAbstractItemView::item {{
+    min-height: 28px;
+    padding: 4px 10px;
+    border-radius: 6px;
 }}
 
-QSpinBox::up-arrow, QSpinBox::down-arrow {{
+QSpinBox::up-button, QSpinBox::down-button {{
+    background-color: transparent;
+    border: none;
+    width: 22px;
+}}
+
+QSpinBox::up-button:hover, QSpinBox::down-button:hover {{
+    background-color: {t.hover};
+}}
+
+QSpinBox::up-arrow {{
     width: 0px;
     height: 0px;
+    border-left: 4px solid transparent;
+    border-right: 4px solid transparent;
+    border-bottom: 5px solid {t.text_secondary};
+}}
+
+QSpinBox::down-arrow {{
+    width: 0px;
+    height: 0px;
+    border-left: 4px solid transparent;
+    border-right: 4px solid transparent;
+    border-top: 5px solid {t.text_secondary};
 }}
 
 /* ----- Buttons ----- */
@@ -453,32 +505,48 @@ QPushButton {{
     color: {t.text};
     border: 1px solid {t.border};
     border-radius: 10px;
-    padding: 0px 16px;
-    min-height: {BUTTON_HEIGHT - 20}px;
+    padding: 4px 14px;
+    min-height: 28px;
     font-weight: 500;
 }}
 
-QPushButton:hover {{ background-color: {t.input_pressed}; }}
-QPushButton:pressed {{ background-color: {t.input_pressed}; }}
+QPushButton:hover {{
+    background-color: {t.hover};
+    border-color: {t.border};
+}}
+
+QPushButton:pressed {{
+    background-color: {t.input_pressed};
+}}
 
 QPushButton:disabled {{
     color: {t.text_muted};
     background-color: {t.input_bg};
-    border-color: {t.border};
+    border-color: {t.divider};
 }}
 
-QPushButton:focus {{ border: 1px solid {t.focus_ring}; }}
+QPushButton:focus {{
+    border: 1px solid {t.focus_ring};
+}}
 
 QPushButton#PrimaryButton {{
     background-color: {t.primary_bg};
     color: {t.primary_text};
-    border: none;
+    border: 1px solid {t.primary_bg};
     font-weight: 600;
-    min-height: {BUTTON_HEIGHT - 16}px;
+    min-height: 30px;
+    padding: 4px 16px;
 }}
 
-QPushButton#PrimaryButton:hover {{ background-color: {t.primary_hover}; }}
-QPushButton#PrimaryButton:pressed {{ background-color: {t.primary_hover}; }}
+QPushButton#PrimaryButton:hover {{
+    background-color: {t.primary_hover};
+    border-color: {t.primary_hover};
+}}
+
+QPushButton#PrimaryButton:pressed {{
+    background-color: {t.primary_hover};
+}}
+
 QPushButton#PrimaryButton:disabled {{
     background-color: {t.input_bg};
     color: {t.text_muted};
@@ -488,14 +556,35 @@ QPushButton#PrimaryButton:disabled {{
 QPushButton#AccentButton {{
     background-color: {t.accent};
     color: #FFFFFF;
-    border: none;
+    border: 1px solid {t.accent};
     font-weight: 600;
-    min-height: {BUTTON_HEIGHT - 16}px;
+    min-height: 30px;
+    padding: 4px 16px;
 }}
 
 QPushButton#AccentButton:hover {{
-    background-color: {t.accent};
+    background-color: {t.accent_hover};
+    border-color: {t.accent_hover};
+}}
+
+QPushButton#AccentButton:pressed {{
+    background-color: {t.accent_hover};
+}}
+
+QPushButton#ComposerSubmitButton {{
+    background-color: {t.primary_bg};
+    color: {t.primary_text};
     border: none;
+    border-radius: 10px;
+    padding: 0px;
+}}
+
+QPushButton#ComposerSubmitButton:hover {{
+    background-color: {t.primary_hover};
+}}
+
+QPushButton#ComposerSubmitButton:disabled {{
+    background-color: {t.input_bg};
 }}
 
 QPushButton#DangerButton {{
@@ -505,37 +594,45 @@ QPushButton#DangerButton {{
     font-weight: 600;
 }}
 
-QPushButton#DangerButton:hover {{ background-color: {t.danger_soft}; }}
+QPushButton#DangerButton:hover {{
+    background-color: {t.danger_soft};
+}}
 
 QPushButton#GhostButton {{
     background-color: transparent;
     border: none;
     color: {t.text_secondary};
-    padding: 0px 10px;
+    padding: 4px 10px;
+    min-height: 26px;
     font-weight: 500;
 }}
 
 QPushButton#GhostButton:hover {{
-    background-color: {t.input_bg};
+    background-color: {t.hover};
     color: {t.text};
     border: none;
 }}
 
-QPushButton#GhostButton:disabled {{ color: {t.text_muted}; }}
+QPushButton#GhostButton:disabled {{
+    color: {t.text_muted};
+}}
 
 QPushButton#IconButton {{
     background-color: transparent;
     border: 1px solid {t.border};
     border-radius: 9px;
     padding: 0px;
+    min-height: 0px;
 }}
 
 QPushButton#IconButton:hover {{
-    background-color: {t.input_bg};
+    background-color: {t.hover};
     border: 1px solid {t.border};
 }}
 
-QPushButton#IconButton:pressed {{ background-color: {t.input_pressed}; }}
+QPushButton#IconButton:pressed {{
+    background-color: {t.input_pressed};
+}}
 
 QPushButton#IconButton[flat="true"] {{
     border: none;
@@ -544,22 +641,34 @@ QPushButton#IconButton[flat="true"] {{
 
 QPushButton#IconButton[flat="true"]:hover {{
     border: none;
-    background-color: {t.input_bg};
+    background-color: {t.hover};
 }}
 
 QPushButton#NavButton {{
     background-color: transparent;
     border: none;
     border-radius: 10px;
-    padding: 0px 14px;
+    padding: 0px 12px;
     color: {t.text_secondary};
-    font-weight: 600;
+    font-weight: 500;
     text-align: left;
     min-height: 20px;
 }}
 
-QPushButton#NavButton:hover {{ color: {t.text}; background-color: transparent; border: none; }}
-QPushButton#NavButton:focus {{ border: none; }}
+QPushButton#NavButton:hover {{
+    color: {t.text};
+    background-color: transparent;
+    border: none;
+}}
+
+QPushButton#NavButton[active="true"] {{
+    color: {t.text};
+    font-weight: 600;
+}}
+
+QPushButton#NavButton:focus {{
+    border: none;
+}}
 
 QPushButton#Chip {{
     background-color: {t.input_bg};
@@ -569,18 +678,19 @@ QPushButton#Chip {{
     color: {t.text_secondary};
     font-size: 12px;
     font-weight: 500;
-    min-height: {CHIP_HEIGHT - 16}px;
+    min-height: 24px;
 }}
 
 QPushButton#Chip:hover {{
-    background-color: {t.input_pressed};
+    background-color: {t.hover};
+    border-color: {t.focus_ring};
     color: {t.text};
 }}
 
 QPushButton#Chip[active="true"] {{
-    background-color: {t.card};
-    border: 1px solid {t.text};
-    color: {t.text};
+    background-color: {t.accent_soft};
+    border: 1px solid {t.accent};
+    color: {t.accent};
     font-weight: 600;
 }}
 
@@ -595,13 +705,13 @@ QFrame#SegmentHost {{
 QFrame#SegmentIndicator {{
     background-color: {t.card};
     border: 1px solid {t.border};
-    border-radius: 8px;
+    border-radius: 7px;
 }}
 
 QPushButton#SegButton {{
     background-color: transparent;
     border: none;
-    border-radius: 8px;
+    border-radius: 7px;
     padding: 0px 14px;
     color: {t.text_secondary};
     font-size: 12px;
@@ -609,7 +719,11 @@ QPushButton#SegButton {{
     min-height: 22px;
 }}
 
-QPushButton#SegButton:hover {{ color: {t.text}; border: none; background-color: transparent; }}
+QPushButton#SegButton:hover {{
+    color: {t.text};
+    border: none;
+    background-color: transparent;
+}}
 
 QPushButton#SegButton[active="true"] {{
     color: {t.text};
@@ -632,11 +746,13 @@ QCheckBox::indicator {{
     background-color: {t.input_bg};
 }}
 
-QCheckBox::indicator:hover {{ border-color: {t.focus_ring}; }}
+QCheckBox::indicator:hover {{
+    border-color: {t.focus_ring};
+}}
 
 QCheckBox::indicator:checked {{
-    background-color: {t.text};
-    border-color: {t.text};
+    background-color: {t.accent};
+    border: 2px solid {t.accent};
 }}
 
 QCheckBox::indicator:disabled {{
@@ -651,7 +767,9 @@ QScrollArea {{
     border: none;
 }}
 
-QScrollArea > QWidget > QWidget {{ background-color: transparent; }}
+QScrollArea > QWidget > QWidget {{
+    background-color: transparent;
+}}
 
 QScrollBar:vertical {{
     background-color: transparent;
@@ -662,13 +780,20 @@ QScrollBar:vertical {{
 QScrollBar::handle:vertical {{
     background-color: {t.scrollbar_handle};
     border-radius: 4px;
-    min-height: 24px;
+    min-height: 28px;
 }}
 
-QScrollBar::handle:vertical:hover {{ background-color: {t.focus_ring}; }}
+QScrollBar::handle:vertical:hover {{
+    background-color: {t.text_muted};
+}}
 
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0px; }}
-QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
+    height: 0px;
+}}
+
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
+    background: transparent;
+}}
 
 QScrollBar:horizontal {{
     background-color: transparent;
@@ -679,11 +804,20 @@ QScrollBar:horizontal {{
 QScrollBar::handle:horizontal {{
     background-color: {t.scrollbar_handle};
     border-radius: 4px;
-    min-width: 24px;
+    min-width: 28px;
 }}
 
-QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0px; }}
-QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{ background: transparent; }}
+QScrollBar::handle:horizontal:hover {{
+    background-color: {t.text_muted};
+}}
+
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{
+    width: 0px;
+}}
+
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{
+    background: transparent;
+}}
 
 /* ----- Menus ----- */
 
@@ -691,19 +825,23 @@ QMenu {{
     background-color: {t.card};
     border: 1px solid {t.border};
     border-radius: 10px;
-    padding: 6px;
+    padding: 5px;
 }}
 
 QMenu::item {{
-    padding: 7px 18px;
+    padding: 7px 16px;
     border-radius: 7px;
     color: {t.text};
     background-color: transparent;
 }}
 
 QMenu::item:selected {{
-    background-color: {t.input_bg};
+    background-color: {t.hover};
     color: {t.text};
+}}
+
+QMenu::item:disabled {{
+    color: {t.text_muted};
 }}
 
 QMenu::separator {{
@@ -712,12 +850,7 @@ QMenu::separator {{
     margin: 4px 8px;
 }}
 
-QMenu::icon {{ padding-left: 4px; }}
-
-/* ----- Dialogs ----- */
-
-QDialog {{
-    background-color: {t.bg};
-    color: {t.text};
+QMenu::icon {{
+    padding-left: 4px;
 }}
 """

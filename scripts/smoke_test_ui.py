@@ -266,8 +266,12 @@ def main() -> int:
         ],
     )
     window.fetch_widget.url_input.setText(post.source_url)
+    # Set _current_post like the real fetch flow does, so theme switches
+    # inside the preview state re-render the post instead of the hero.
+    window.fetch_widget._current_post = post
     window.fetch_widget._render_post(post, animate=False)
     app.processEvents()
+    set_theme("dark")
     shot("11_fetch_dark_preview")
     set_theme("light")
     shot("12_fetch_light_preview")

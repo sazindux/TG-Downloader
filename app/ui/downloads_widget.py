@@ -1,9 +1,10 @@
 """TGDrop v1.2.0 unified Downloads view.
 
 Ultra-clean hairline cards with painted semantic progress bars, monospace
-never-jitter metrics, sliding filter pills, in-place row updates keyed by
-``download_id`` (never a full rebuild on progress ticks), Play-While-
-Downloading, themed dialogs, and a calm empty state.
+never-jitter metrics, sliding filter pills, zero-lag in-place row updates
+keyed by ``download_id`` (caching thumbnails, status pills, and elided text
+so 200ms progress ticks never trigger disk I/O or QSS repolishing),
+Play-While-Downloading, themed dialogs, and a calm empty state.
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ from app.core.stream_server import LocalStreamServer
 from app.db import DownloadStore
 from app.icons import get_icon, media_type_icon_name
 from app.models import DownloadStatus, DownloadTask
-from app.ui.components import IconButton, StatusPill, make_hairline
+from app.ui.components import IconButton, StatusPill
 from app.ui.theme import get_tokens
 from app.ui.widgets import SegmentedPill, SmoothProgressBar, StyledConfirmDialog
 from app.utils import (
@@ -101,6 +102,7 @@ class ErrorDetailsDialog(QDialog):
         )
         close_btn = QPushButton("Close")
         close_btn.setObjectName("PrimaryButton")
+        close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         close_btn.clicked.connect(self.accept)
         btns.addWidget(copy_btn)
         btns.addWidget(close_btn)
@@ -139,6 +141,14 @@ class DownloadRowWidget(QFrame):
         self._full_metrics = ""
         self._raw_error = task.error_message
         self._friendly_error = ""
+
+        # Lightweight render caches to avoid disk I/O and QSS repolish on 200ms ticks
+        self._thumb_cache_key: tuple[str, str, str] = ("", "", "")
+        self._last_status_key: tuple[Optional[DownloadStatus], str] = (None, "")
+        self._last_name_elide: tuple[str, int] = ("", -1)
+        self._last_chat_elide: tuple[str, int] = ("", -1)
+        self._last_metrics_elide: tuple[str, int, DownloadStatus] = ("", -1, task.status)
+
         self.setObjectName("Card")
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self._open_context_menu)
@@ -163,7 +173,7 @@ class DownloadRowWidget(QFrame):
         layout.addWidget(self.icon_label)
 
         mid = QVBoxLayout()
-        mid.setSpacing(7)
+        mid.setSpacing(6)
 
         top_row = QHBoxLayout()
         top_row.setSpacing(8)
@@ -245,9 +255,16 @@ class DownloadRowWidget(QFrame):
         self.update_task(self.task)
 
     def _refresh_icon(self) -> None:
+        thumb_path = self.task.thumb_path or ""
+        media_type = self.task.media_type or ""
+        cache_key = (thumb_path, media_type, self._theme_name)
+        if cache_key == self._thumb_cache_key:
+            return
+        self._thumb_cache_key = cache_key
+
         t = get_tokens(self._theme_name)
-        if self.task.thumb_path and Path(self.task.thumb_path).exists():
-            px = QPixmap(self.task.thumb_path)
+        if thumb_path and Path(thumb_path).exists():
+            px = QPixmap(thumb_path)
             if not px.isNull():
                 self.icon_label.setPixmap(
                     px.scaled(
@@ -258,38 +275,47 @@ class DownloadRowWidget(QFrame):
                     )
                 )
                 return
-        icon_key = media_type_icon_name(self.task.media_type)
+        icon_key = media_type_icon_name(media_type)
         self.icon_label.setPixmap(get_icon(icon_key, color=t.text_secondary, size=21).pixmap(21, 21))
 
-    def _apply_elided_texts(self) -> None:
+    def _apply_elided_texts(self, *, force: bool = False) -> None:
         name_width = max(140, self.name_label.width() - 4)
-        elided_name = self.name_label.fontMetrics().elidedText(
-            self._full_name, Qt.TextElideMode.ElideRight, name_width
-        )
-        self.name_label.setText(elided_name)
-        self.name_label.setToolTip(self._full_name)
+        name_key = (self._full_name, name_width)
+        if force or name_key != self._last_name_elide:
+            self._last_name_elide = name_key
+            elided_name = self.name_label.fontMetrics().elidedText(
+                self._full_name, Qt.TextElideMode.ElideRight, name_width
+            )
+            self.name_label.setText(elided_name)
+            self.name_label.setToolTip(self._full_name)
 
         chat_width = max(60, self.chat_label.width() - 2)
-        elided_chat = self.chat_label.fontMetrics().elidedText(
-            self.task.chat_title, Qt.TextElideMode.ElideRight, chat_width
-        )
-        self.chat_label.setText(elided_chat)
-        self.chat_label.setToolTip(self.task.chat_title)
+        chat_key = (self.task.chat_title, chat_width)
+        if force or chat_key != self._last_chat_elide:
+            self._last_chat_elide = chat_key
+            elided_chat = self.chat_label.fontMetrics().elidedText(
+                self.task.chat_title, Qt.TextElideMode.ElideRight, chat_width
+            )
+            self.chat_label.setText(elided_chat)
+            self.chat_label.setToolTip(self.task.chat_title)
 
         metrics_width = max(180, self.metrics_label.width() - 4)
-        mode = (
-            Qt.TextElideMode.ElideMiddle
-            if self.task.status == DownloadStatus.COMPLETED
-            else Qt.TextElideMode.ElideRight
-        )
-        elided_metrics = self.metrics_label.fontMetrics().elidedText(
-            self._full_metrics, mode, metrics_width
-        )
-        self.metrics_label.setText(elided_metrics)
-        if self.task.status == DownloadStatus.FAILED and self._raw_error:
-            self.metrics_label.setToolTip(self._raw_error)
-        else:
-            self.metrics_label.setToolTip(self._full_metrics)
+        metrics_key = (self._full_metrics, metrics_width, self.task.status)
+        if force or metrics_key != self._last_metrics_elide:
+            self._last_metrics_elide = metrics_key
+            mode = (
+                Qt.TextElideMode.ElideMiddle
+                if self.task.status == DownloadStatus.COMPLETED
+                else Qt.TextElideMode.ElideRight
+            )
+            elided_metrics = self.metrics_label.fontMetrics().elidedText(
+                self._full_metrics, mode, metrics_width
+            )
+            self.metrics_label.setText(elided_metrics)
+            if self.task.status == DownloadStatus.FAILED and self._raw_error:
+                self.metrics_label.setToolTip(self._raw_error)
+            else:
+                self.metrics_label.setToolTip(self._full_metrics)
 
     def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802 - Qt naming
         super().resizeEvent(event)
@@ -310,20 +336,51 @@ class DownloadRowWidget(QFrame):
             or (task.status == DownloadStatus.DOWNLOADING and task.progress_percent == 0)
         )
 
-        pill_text, pill_kind = self._STATUS_PILLS.get(
-            task.status, (task.status.value, "queued")
-        )
-        pill_colors = {
-            "downloading": (t.accent_soft, t.downloading),
-            "queued": (t.input_bg, t.text_secondary),
-            "paused": (t.warning_soft, t.warning),
-            "completed": (t.success_soft, t.success),
-            "failed": (t.danger_soft, t.danger),
-            "cancelled": (t.input_bg, t.text_secondary),
-        }
-        bg, fg = pill_colors.get(pill_kind, (t.input_bg, t.text_secondary))
-        self.status_pill.setText(pill_text)
-        self.status_pill.apply_colors(bg, fg)
+        # Only repolish status pill and action icons when status or theme changes
+        state_token = (task.status, self._theme_name)
+        if state_token != self._last_status_key:
+            self._last_status_key = state_token
+            pill_text, pill_kind = self._STATUS_PILLS.get(
+                task.status, (task.status.value, "queued")
+            )
+            pill_colors = {
+                "downloading": (t.accent_soft, t.downloading),
+                "queued": (t.input_bg, t.text_secondary),
+                "paused": (t.warning_soft, t.warning),
+                "completed": (t.success_soft, t.success),
+                "failed": (t.danger_soft, t.danger),
+                "cancelled": (t.input_bg, t.text_secondary),
+            }
+            bg, fg = pill_colors.get(pill_kind, (t.input_bg, t.text_secondary))
+            self.status_pill.setText(pill_text)
+            self.status_pill.apply_colors(bg, fg)
+
+            is_completed = task.status == DownloadStatus.COMPLETED
+            streamable = is_streamable_media(task.media_type, task.file_name)
+            can_stream = streamable and task.status in (
+                DownloadStatus.DOWNLOADING,
+                DownloadStatus.PAUSED,
+                DownloadStatus.QUEUED,
+                DownloadStatus.COMPLETED,
+            )
+            self.stream_btn.setVisible(can_stream)
+            self.stream_btn.setToolTip(
+                "Play completed media" if is_completed else "Play / Stream while downloading"
+            )
+
+            self.open_file_btn.setVisible(is_completed and not can_stream)
+            self.show_folder_btn.setVisible(is_completed)
+            self.primary_action_btn.setVisible(not is_completed)
+
+            if task.status in (DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED):
+                self.primary_action_btn.set_icon_name("pause", t.text)
+                self.primary_action_btn.setToolTip("Pause download")
+            elif task.status == DownloadStatus.FAILED:
+                self.primary_action_btn.set_icon_name("refresh", t.warning)
+                self.primary_action_btn.setToolTip("Retry download")
+            else:
+                self.primary_action_btn.set_icon_name("play", t.accent)
+                self.primary_action_btn.setToolTip("Resume download")
 
         self._raw_error = task.error_message
         self._friendly_error = ""
@@ -360,33 +417,6 @@ class DownloadRowWidget(QFrame):
 
         self.details_btn.setVisible(show_details)
         self._apply_elided_texts()
-
-        is_completed = task.status == DownloadStatus.COMPLETED
-        streamable = is_streamable_media(task.media_type, task.file_name)
-        can_stream = streamable and task.status in (
-            DownloadStatus.DOWNLOADING,
-            DownloadStatus.PAUSED,
-            DownloadStatus.QUEUED,
-            DownloadStatus.COMPLETED,
-        )
-        self.stream_btn.setVisible(can_stream)
-        self.stream_btn.setToolTip(
-            "Play completed media" if is_completed else "Play / Stream while downloading"
-        )
-
-        self.open_file_btn.setVisible(is_completed and not can_stream)
-        self.show_folder_btn.setVisible(is_completed)
-        self.primary_action_btn.setVisible(not is_completed)
-
-        if task.status in (DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED):
-            self.primary_action_btn.set_icon_name("pause", t.text)
-            self.primary_action_btn.setToolTip("Pause download")
-        elif task.status == DownloadStatus.FAILED:
-            self.primary_action_btn.set_icon_name("refresh", t.warning)
-            self.primary_action_btn.setToolTip("Retry download")
-        else:
-            self.primary_action_btn.set_icon_name("play", t.accent)
-            self.primary_action_btn.setToolTip("Resume download")
 
     def _open_error_details(self) -> None:
         dlg = ErrorDetailsDialog(
@@ -426,7 +456,7 @@ class DownloadRowWidget(QFrame):
                 title="Remove Download",
                 message=(
                     f"Remove '{self.task.file_name}' from the downloads list? "
-                    "You can also delete the saved file from disk."
+                    "You can also delete the saved file from disk via right-click."
                 ),
                 confirm_text="Remove from List",
                 cancel_text="Cancel",
@@ -526,6 +556,7 @@ class DownloadsWidget(QWidget):
         self._theme_name = theme_name
         self._filter_mode = "all"
         self._rows: dict[int, DownloadRowWidget] = {}
+        self._last_active_count = -1
 
         self._build_ui()
         self.reload_all()
@@ -660,6 +691,9 @@ class DownloadsWidget(QWidget):
             row.setVisible(show)
             if show:
                 visible_any = True
+        # setVisible() is a cheap internal no-op when unchanged; never guard on
+        # isVisible() here because it reports False while the parent is hidden,
+        # which would leak the empty state onto the first paint (seen offscreen).
         self.empty_widget.setVisible(not visible_any)
 
     def reload_all(self) -> None:
@@ -726,9 +760,15 @@ class DownloadsWidget(QWidget):
         row = self._rows.get(task.id)
         if row is None:
             row = self._insert_row(task)
+            status_changed = True
         else:
+            status_changed = row.task.status != task.status
             row.update_task(task)
-        self._apply_filter_visibility()
+        if status_changed:
+            show = self._matches_filter(task.status)
+            row.setVisible(show)
+            any_vis = any(self._matches_filter(r.task.status) for r in self._rows.values())
+            self.empty_widget.setVisible(not any_vis)
         self._emit_active_count()
 
     def _on_remove_row(self, download_id: int, delete_files: bool) -> None:
@@ -738,6 +778,7 @@ class DownloadsWidget(QWidget):
         await self.download_manager.remove_download(download_id, delete_files=delete_files)
         row = self._rows.pop(download_id, None)
         if row is not None:
+            row.setParent(None)
             row.deleteLater()
         self._apply_filter_visibility()
         self._emit_active_count()
@@ -759,8 +800,9 @@ class DownloadsWidget(QWidget):
             for r in self._rows.values()
             if r.task.status == DownloadStatus.DOWNLOADING
         )
-        if count > 0:
-            self.summary_label.setText(f"{count} active  ·  {format_speed(active_speed)}")
-        else:
-            self.summary_label.setText("")
-        self.active_count_changed.emit(count)
+        new_summary = f"{count} active  ·  {format_speed(active_speed)}" if count > 0 else ""
+        if self.summary_label.text() != new_summary:
+            self.summary_label.setText(new_summary)
+        if count != self._last_active_count:
+            self._last_active_count = count
+            self.active_count_changed.emit(count)

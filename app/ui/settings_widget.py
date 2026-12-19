@@ -1,6 +1,6 @@
 """TGDrop v1.2.0 Settings tab: grouped hairline preference cards.
 
-Apple / Google style centered column: Appearance, Downloads & Engine,
+Apple / Google style centered responsive column: Appearance, Downloads & Engine,
 Playback, Network & Data Saver, API Credentials, and Account & Portable Data
 with themed confirm dialogs replacing native message boxes.
 """
@@ -11,7 +11,6 @@ import asyncio
 from typing import Optional
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
@@ -21,12 +20,12 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QVBoxLayout,
     QWidget,
 )
 
-from app.api_cred_parser import parse_api_credentials_text, validate_api_credentials
 from app.config import ConfigManager
 from app.constants import (
     MAX_CONCURRENT_FILES,
@@ -86,16 +85,14 @@ class SettingsWidget(QWidget):
         root.addWidget(scroll)
 
         body = QWidget()
-        outer = QVBoxLayout(body)
-        outer.setContentsMargins(0, 0, 0, 0)
-
-        inner = QVBoxLayout()
-        inner.setContentsMargins(28, 20, 28, 18)
-        inner.setSpacing(14)
-        inner.addStretch(1)
+        outer = QHBoxLayout(body)
+        outer.setContentsMargins(28, 20, 28, 24)
+        outer.addStretch(1)
 
         centered = QWidget()
-        centered.setFixedWidth(680)
+        centered.setMinimumWidth(520)
+        centered.setMaximumWidth(700)
+        centered.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         lay = QVBoxLayout(centered)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(14)
@@ -120,14 +117,15 @@ class SettingsWidget(QWidget):
         appearance_card.layout().addLayout(theme_row)
 
         motion_row = QHBoxLayout()
+        motion_row.setSpacing(12)
         self.reduce_motion_toggle = AnimatedToggle(
             theme_name=self.config_manager.settings.theme,
             checked=self.config_manager.settings.reduce_motion,
         )
         self.reduce_motion_toggle.toggled.connect(self._on_motion_toggled)
-        motion_row.addWidget(self.reduce_motion_toggle)
+        motion_row.addWidget(self.reduce_motion_toggle, 0, Qt.AlignmentFlag.AlignTop)
         motion_col = QVBoxLayout()
-        motion_col.setSpacing(1)
+        motion_col.setSpacing(2)
         motion_lbl = QLabel("Reduce motion")
         motion_col.addWidget(motion_lbl)
         motion_sub = QLabel("Instant theme and page swaps without transitions.")
@@ -141,6 +139,7 @@ class SettingsWidget(QWidget):
         # 2. Downloads & Engine
         dl_card = self._make_card("Downloads & Engine")
         dl_row = QHBoxLayout()
+        dl_row.setSpacing(8)
         self.dl_dir_input = QLineEdit()
         self.dl_dir_input.setReadOnly(True)
         dl_row.addWidget(self.dl_dir_input, 1)
@@ -160,20 +159,22 @@ class SettingsWidget(QWidget):
         eng_row.setSpacing(16)
 
         c_col = QVBoxLayout()
+        c_col.setSpacing(6)
         c_col.addWidget(QLabel("Connections per file (1-8)"))
         self.conn_spin = QSpinBox()
         self.conn_spin.setRange(MIN_CONNECTIONS, MAX_CONNECTIONS)
-        self.conn_spin.setFixedWidth(110)
+        self.conn_spin.setFixedWidth(116)
         self.conn_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.conn_spin.valueChanged.connect(self._save_engine_settings)
         c_col.addWidget(self.conn_spin)
         eng_row.addLayout(c_col, 1)
 
         f_col = QVBoxLayout()
+        f_col.setSpacing(6)
         f_col.addWidget(QLabel("Max simultaneous downloads (1-3)"))
         self.conc_spin = QSpinBox()
         self.conc_spin.setRange(MIN_CONCURRENT_FILES, MAX_CONCURRENT_FILES)
-        self.conc_spin.setFixedWidth(110)
+        self.conc_spin.setFixedWidth(116)
         self.conc_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.conc_spin.valueChanged.connect(self._save_engine_settings)
         f_col.addWidget(self.conc_spin)
@@ -184,12 +185,13 @@ class SettingsWidget(QWidget):
         # 3. Playback
         play_card = self._make_card("Playback")
         p_row = QHBoxLayout()
+        p_row.setSpacing(8)
         p_row.addWidget(QLabel("Stream player"))
         p_row.addStretch(1)
         self.player_combo = QComboBox()
         self.player_combo.addItem("Auto-detect (recommended)", "")
         self.player_combo.addItem("Custom player", "custom")
-        self.player_combo.setMinimumWidth(180)
+        self.player_combo.setMinimumWidth(190)
         self.player_combo.currentIndexChanged.connect(self._on_player_mode_changed)
         p_row.addWidget(self.player_combo)
 
@@ -214,14 +216,15 @@ class SettingsWidget(QWidget):
         # 4. Network & Data Saver
         net_card = self._make_card("Network & Data Saver")
         direct_row = QHBoxLayout()
+        direct_row.setSpacing(12)
         self.direct_toggle = AnimatedToggle(
             theme_name=self.config_manager.settings.theme,
             checked=self.config_manager.settings.direct_connection,
         )
         self.direct_toggle.toggled.connect(self._on_direct_toggled)
-        direct_row.addWidget(self.direct_toggle)
+        direct_row.addWidget(self.direct_toggle, 0, Qt.AlignmentFlag.AlignTop)
         direct_col = QVBoxLayout()
-        direct_col.setSpacing(1)
+        direct_col.setSpacing(2)
         direct_lbl = QLabel("Direct MTProto Connection - No Proxy")
         direct_col.addWidget(direct_lbl)
         direct_sub = QLabel(
@@ -249,6 +252,7 @@ class SettingsWidget(QWidget):
         self.proxy_section.content_layout.addWidget(proxy_warn)
 
         p_grid = QHBoxLayout()
+        p_grid.setSpacing(8)
         self.proxy_scheme = QComboBox()
         self.proxy_scheme.addItems(["socks5", "http"])
         self.proxy_host = QLineEdit()
@@ -262,6 +266,7 @@ class SettingsWidget(QWidget):
         self.proxy_section.content_layout.addLayout(p_grid)
 
         p_auth = QHBoxLayout()
+        p_auth.setSpacing(8)
         self.proxy_user = QLineEdit()
         self.proxy_user.setPlaceholderText("Username (optional)")
         self.proxy_pass = QLineEdit()
@@ -282,6 +287,7 @@ class SettingsWidget(QWidget):
         # 5. API Credentials
         api_card = self._make_card("API Credentials")
         api_row = QHBoxLayout()
+        api_row.setSpacing(8)
         api_row.addWidget(QLabel("Active source"))
         api_row.addStretch(1)
         self.api_source_pill = StatusPill("Local BYOK", bg_color="", fg_color="")
@@ -333,9 +339,8 @@ class SettingsWidget(QWidget):
 
         lay.addStretch(1)
 
-        inner.addWidget(centered, 0, Qt.AlignmentFlag.AlignHCenter)
-        inner.addStretch(1)
-        outer.addLayout(inner)
+        outer.addWidget(centered, 1)
+        outer.addStretch(1)
         scroll.setWidget(body)
 
     @staticmethod
@@ -356,6 +361,7 @@ class SettingsWidget(QWidget):
     def set_theme(self, theme_name: str) -> None:
         self.proxy_section.set_theme(theme_name)
         self.theme_pill.set_theme(theme_name)
+        self.theme_pill.set_current(theme_name, animate=False, emit_signal=False)
         self.direct_toggle.set_theme(theme_name)
         self.reduce_motion_toggle.set_theme(theme_name)
         t = get_tokens(theme_name)
@@ -394,7 +400,8 @@ class SettingsWidget(QWidget):
         self.player_path_input.setText(s.custom_player_path)
         self._refresh_detected_player()
 
-        self.theme_pill.set_current(s.theme, animate=False)
+        # Sync without emitting theme_changed (prevents redundant full-app QSS rebuild)
+        self.theme_pill.set_current(s.theme, animate=False, emit_signal=False)
 
         self.reduce_motion_toggle.blockSignals(True)
         self.reduce_motion_toggle.setChecked(s.reduce_motion)
@@ -429,6 +436,7 @@ class SettingsWidget(QWidget):
         creds = self.config_manager.resolve_credentials()
         t = get_tokens(self._theme_name())
         source_colors = {
+            "Saved on this device": (t.success_soft, t.success),
             "Custom override": (t.success_soft, t.success),
             "Built-in build config": (t.accent_soft, t.accent),
             "Environment": (t.accent_soft, t.accent),
@@ -472,7 +480,6 @@ class SettingsWidget(QWidget):
             if not self.config_manager.settings.custom_player_path:
                 self._browse_player_path()
                 if not self.config_manager.settings.custom_player_path:
-                    # User cancelled: fall back to Auto
                     self.player_combo.blockSignals(True)
                     self.player_combo.setCurrentIndex(0)
                     self.player_combo.blockSignals(False)

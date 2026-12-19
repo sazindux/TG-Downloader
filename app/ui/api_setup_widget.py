@@ -12,7 +12,7 @@ from __future__ import annotations
 from typing import Optional
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QGuiApplication, QHideEvent, QShowEvent
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QHideEvent, QIcon, QShowEvent
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -132,7 +132,7 @@ class ApiSetupWidget(QWidget):
 
         host = QWidget()
         host_layout = QVBoxLayout(host)
-        host_layout.setContentsMargins(24, 24, 24, 24)
+        host_layout.setContentsMargins(24, 20, 24, 24)
 
         top_row = QHBoxLayout()
         top_row.addStretch(1)
@@ -153,7 +153,7 @@ class ApiSetupWidget(QWidget):
 
         card = QFrame()
         card.setObjectName("Card")
-        card.setMaximumWidth(560)
+        card.setMaximumWidth(580)
         card.setMinimumWidth(480)
         c_lay = QVBoxLayout(card)
         c_lay.setContentsMargins(28, 26, 28, 24)
@@ -162,10 +162,10 @@ class ApiSetupWidget(QWidget):
         # Header: logo + title
         header_row = QHBoxLayout()
         header_row.setSpacing(12)
-        logo = QLabel()
-        logo.setPixmap(get_app_logo_pixmap(36))
-        logo.setFixedHeight(42)
-        header_row.addWidget(logo, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.brand_logo = QLabel()
+        self.brand_logo.setPixmap(get_app_logo_pixmap(36, self._theme_name))
+        self.brand_logo.setFixedSize(36, 36)
+        header_row.addWidget(self.brand_logo, 0, Qt.AlignmentFlag.AlignVCenter)
         self.title_label = QLabel("")
         self.title_label.setObjectName("TitleLabel")
         self.title_label.setWordWrap(True)
@@ -178,7 +178,7 @@ class ApiSetupWidget(QWidget):
             theme_name=self._theme_name,
         )
         self.lang_pill.selection_changed.connect(self._apply_language)
-        header_row.addWidget(self.lang_pill)
+        header_row.addWidget(self.lang_pill, 0, Qt.AlignmentFlag.AlignVCenter)
         c_lay.addLayout(header_row)
 
         self.subtitle_label = QLabel("")
@@ -186,7 +186,7 @@ class ApiSetupWidget(QWidget):
         self.subtitle_label.setWordWrap(True)
         c_lay.addWidget(self.subtitle_label)
 
-        # 4-step guide sub-card with numbered hairline circles
+        # 4-step guide sub-card with top-aligned numbered hairline circles
         guide_card = QFrame()
         guide_card.setObjectName("SubCard")
         g_lay = QVBoxLayout(guide_card)
@@ -201,13 +201,32 @@ class ApiSetupWidget(QWidget):
             circle.setObjectName("StepCircle")
             circle.setFixedSize(22, 22)
             circle.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            row.addWidget(circle, 0, Qt.AlignmentFlag.AlignVCenter)
+            row.addWidget(circle, 0, Qt.AlignmentFlag.AlignTop)
 
-            label = QLabel("")
-            label.setWordWrap(True)
-            label.setMinimumHeight(26)
-            self.step_labels.append(label)
-            row.addWidget(label, 1)
+            if idx == 2:
+                step_col = QVBoxLayout()
+                step_col.setSpacing(8)
+                label = QLabel("")
+                label.setWordWrap(True)
+                label.setMinimumHeight(24)
+                self.step_labels.append(label)
+                step_col.addWidget(label)
+
+                chips_row = QHBoxLayout()
+                chips_row.setSpacing(8)
+                self.copy_title_btn = self._make_copy_chip("TGDrop Client")
+                self.copy_short_btn = self._make_copy_chip("tgdropapp")
+                chips_row.addWidget(self.copy_title_btn)
+                chips_row.addWidget(self.copy_short_btn)
+                chips_row.addStretch(1)
+                step_col.addLayout(chips_row)
+                row.addLayout(step_col, 1)
+            else:
+                label = QLabel("")
+                label.setWordWrap(True)
+                label.setMinimumHeight(24)
+                self.step_labels.append(label)
+                row.addWidget(label, 1)
 
             if idx == 0:
                 self.open_portal_btn = QPushButton("")
@@ -220,24 +239,7 @@ class ApiSetupWidget(QWidget):
                 self.open_portal_btn.clicked.connect(
                     lambda: QDesktopServices.openUrl(QUrl("https://my.telegram.org/apps"))
                 )
-                row.addWidget(self.open_portal_btn)
-
-            if idx == 2:
-                chips_col = QVBoxLayout()
-                chips_col.setSpacing(6)
-                chips_row = QHBoxLayout()
-                chips_row.setSpacing(8)
-                self.copy_title_btn = self._make_copy_chip("TGDrop Client")
-                self.copy_short_btn = self._make_copy_chip("tgdropapp")
-                chips_row.addWidget(self.copy_title_btn)
-                chips_row.addWidget(self.copy_short_btn)
-                chips_row.addStretch(1)
-                chips_col.addLayout(chips_row)
-                wrapper = QWidget()
-                wrapper_lay = QVBoxLayout(wrapper)
-                wrapper_lay.setContentsMargins(0, 0, 0, 0)
-                wrapper_lay.addLayout(chips_col)
-                row.addWidget(wrapper)
+                row.addWidget(self.open_portal_btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
             g_lay.addLayout(row)
 
@@ -249,6 +251,7 @@ class ApiSetupWidget(QWidget):
 
         # Auto-clipboard toggle + detected pill
         clip_row = QHBoxLayout()
+        clip_row.setSpacing(10)
         self.auto_clip_toggle = AnimatedToggle(
             theme_name=self._theme_name, checked=self.config_manager.settings.auto_clipboard_api
         )
@@ -344,7 +347,7 @@ class ApiSetupWidget(QWidget):
 
     def _field_label(self, text: str) -> QLabel:
         lbl = QLabel(text)
-        lbl.setMinimumHeight(22)
+        lbl.setMinimumHeight(20)
         return lbl
 
     def _make_copy_chip(self, value: str) -> QPushButton:
@@ -367,19 +370,25 @@ class ApiSetupWidget(QWidget):
                 if initial:
                     inner.input.setText(initial)
                 inner.btn = IconButton(
-                    "paste", paste_tip, color=get_tokens(self._theme_name).text_secondary,
-                    fixed_size=34, flat=True,
+                    "paste",
+                    paste_tip,
+                    color=get_tokens(self._theme_name).text_secondary,
+                    fixed_size=32,
+                    flat=True,
                 )
                 grid = QGridLayout(inner)
                 grid.setContentsMargins(0, 0, 0, 0)
                 grid.addWidget(inner.input, 0, 0)
-                grid.addWidget(inner.btn, 0, 0,
-                               Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                inner.input.setStyleSheet("padding-right: 46px;")
+                grid.addWidget(
+                    inner.btn,
+                    0,
+                    0,
+                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                )
+                inner.input.setStyleSheet("padding-right: 42px;")
                 inner.btn.clicked.connect(inner._paste)
 
             def _paste(inner):
-                # Route through the outer widget's paste handler
                 outer_ref = getattr(inner, "outer", None)
                 if outer_ref is not None:
                     outer_ref._paste_explicit(target=paste_target)
@@ -409,22 +418,19 @@ class ApiSetupWidget(QWidget):
     def _copy_preset(self, value: str, chip: QPushButton) -> None:
         self._last_clipboard_text = value
         QGuiApplication.clipboard().setText(value)
-        original_text = chip.text()
         chip.setText("Copied")
         chip.setIcon(get_icon("check", color=self._ok_color(), size=14))
-        QTimer.singleShot(1400, lambda: self._restore_chip(chip, original_text))
+        QTimer.singleShot(1400, lambda: self._restore_chip(chip, value))
 
     def _ok_color(self) -> str:
         return get_tokens(self._theme_name).success
 
     def _restore_chip(self, chip: QPushButton, original_text: str) -> None:
-        chip.setText(original_text)
-        chip.setIcon(self._empty_icon())
-
-    def _empty_icon(self):
-        from PySide6.QtGui import QIcon
-
-        return QIcon()
+        try:
+            chip.setText(original_text)
+            chip.setIcon(QIcon())
+        except RuntimeError:
+            pass
 
     # ------------------------------------------------------------------
     # Public API
@@ -435,6 +441,7 @@ class ApiSetupWidget(QWidget):
 
     def set_theme(self, theme_name: str) -> None:
         self._theme_name = theme_name
+        self.brand_logo.setPixmap(get_app_logo_pixmap(36, theme_name))
         self.theme_btn.set_icon_name(self._theme_icon_name(), self._muted())
         self.lang_pill.set_theme(theme_name)
         self.open_portal_btn.setIcon(get_icon("globe", color=self._on_primary(), size=15))
@@ -519,6 +526,12 @@ class ApiSetupWidget(QWidget):
     def _paste_explicit(self, target: str) -> None:
         self._inspect_clipboard(overwrite=True, explicit_target=target)
 
+    def _hide_detected_pill_safe(self) -> None:
+        try:
+            self.detected_pill.hide()
+        except RuntimeError:
+            pass
+
     def _inspect_clipboard(
         self, *, overwrite: bool = False, explicit_target: str = ""
     ) -> None:
@@ -554,7 +567,7 @@ class ApiSetupWidget(QWidget):
             self._clear_error()
             self.detected_pill.setVisible(True)
             self.detected_pill.raise_()
-            QTimer.singleShot(3000, self.detected_pill.hide)
+            QTimer.singleShot(3000, self._hide_detected_pill_safe)
             self._refresh_save_enabled()
         elif overwrite:
             self._show_error(
@@ -570,9 +583,6 @@ class ApiSetupWidget(QWidget):
             self.api_id_input.text(), self.api_hash_input.text()
         )
         self.save_btn.setEnabled(ok)
-        self.api_id_input.input.setProperty("invalid", "false")
-        self.api_id_input.input.style().unpolish(self.api_id_input.input)
-        self.api_id_input.input.style().polish(self.api_id_input.input)
 
     def _show_error(self, message: str) -> None:
         self.error_banner.show_message(message)
@@ -595,8 +605,13 @@ class ApiSetupWidget(QWidget):
 class StatusPillLocal(QLabel):
     """Subtle success pill for the clipboard-detected state."""
 
-    def __init__(self, text: str, *, theme_name: str = "dark",
-                 parent: Optional[QWidget] = None) -> None:
+    def __init__(
+        self,
+        text: str,
+        *,
+        theme_name: str = "dark",
+        parent: Optional[QWidget] = None,
+    ) -> None:
         super().__init__(text, parent)
         self._theme_name = theme_name
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)

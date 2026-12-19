@@ -1,8 +1,8 @@
 """TGDrop v1.2.0 authentication flow: Phone -> OTP -> 2FA.
 
-Calm centered floating card with step dots, smooth error banner reveal,
-in-field eye toggle, inline button spinner (no width jitter), flood-safe
-countdown, and keyboard-first interaction. Never double-submits requests.
+Calm centered floating card with step dots, smooth FadeStack transitions,
+animated error banner reveal, in-field eye toggle, inline button spinner
+(no width jitter), flood-safe countdown, and keyboard-first interaction.
 """
 
 from __future__ import annotations
@@ -11,15 +11,8 @@ import asyncio
 import re
 from typing import Optional
 
-from PySide6.QtCore import (
-    QEvent,
-    QEasingCurve,
-    QPropertyAnimation,
-    Qt,
-    QTimer,
-    Signal,
-)
-from PySide6.QtGui import QKeyEvent, QResizeEvent, QShowEvent
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QFont, QFontDatabase, QKeyEvent, QShowEvent
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
@@ -37,12 +30,12 @@ from app.config import ConfigManager
 from app.core.tg_client import AuthFlowError, TGClientManager
 from app.icons import get_app_logo_pixmap
 from app.models import UserAccountInfo
+from app.ui.animations import FadeStack
 from app.ui.components import IconButton
 from app.ui.theme import get_tokens
 from app.ui.widgets import ErrorBanner, SpinnerButton
 
 _PHONE_CLEAN_RE = re.compile(r"[^\d+]")
-
 _STEP_TOTAL = 3
 
 
@@ -90,7 +83,7 @@ class AuthWidget(QWidget):
 
         host = QWidget()
         host_lay = QVBoxLayout(host)
-        host_lay.setContentsMargins(24, 24, 24, 24)
+        host_lay.setContentsMargins(24, 20, 24, 24)
 
         # Floating theme toggle pinned to the top-right of the screen
         top_row = QHBoxLayout()
@@ -119,10 +112,10 @@ class AuthWidget(QWidget):
 
         header_row = QHBoxLayout()
         header_row.setSpacing(10)
-        logo = QLabel()
-        logo.setPixmap(get_app_logo_pixmap(34))
-        logo.setFixedHeight(40)
-        header_row.addWidget(logo, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.brand_logo = QLabel()
+        self.brand_logo.setPixmap(get_app_logo_pixmap(34, self._theme_name))
+        self.brand_logo.setFixedSize(34, 34)
+        header_row.addWidget(self.brand_logo, 0, Qt.AlignmentFlag.AlignVCenter)
 
         title = QLabel("Sign in to TGDrop")
         title.setObjectName("TitleLabel")
@@ -131,7 +124,6 @@ class AuthWidget(QWidget):
         # Step indicator dots (Phone / OTP / 2FA)
         dots_row = QHBoxLayout()
         dots_row.setSpacing(6)
-        dots_row.addStretch(1)
         self.step_dots: list[QLabel] = []
         for _ in range(_STEP_TOTAL):
             dot = QLabel()
@@ -139,18 +131,17 @@ class AuthWidget(QWidget):
             dot.setFixedSize(10, 10)
             dots_row.addWidget(dot)
             self.step_dots.append(dot)
-        dots_row.addStretch(1)
         header_row.addLayout(dots_row)
         card_lay.addLayout(header_row)
 
         subtitle = QLabel("Direct MTProto connection to official Telegram servers")
         subtitle.setObjectName("MutedLabel")
-        subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
         subtitle.setWordWrap(True)
         card_lay.addWidget(subtitle)
 
         card_lay.addSpacing(4)
         self.stack = QStackedWidget()
+        self.stack_fader = FadeStack(self.stack)
         card_lay.addWidget(self.stack)
 
         self._build_phone_page()
@@ -261,19 +252,16 @@ class AuthWidget(QWidget):
         hint.setWordWrap(True)
         lay.addWidget(hint)
 
-        # Password field with the eye toggle inset INSIDE the field so typed
-        # characters never pass underneath the icon (extra right padding).
         wrap = QFrame()
         wrap.setObjectName("PasswordWrap")
-        wrap.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
         grid = QGridLayout(wrap)
         grid.setContentsMargins(0, 0, 0, 0)
         self.password_input = QLineEdit()
         self.password_input.setPlaceholderText("Cloud Password")
         self.password_input.setEchoMode(QLineEdit.EchoMode.Password)
         self.password_input.returnPressed.connect(self._trigger_verify_2fa)
-        self.password_input.setStyleSheet("padding-right: 46px;")
-        self.eye_btn = IconButton("eye", "Show password", color=self._muted(), fixed_size=34, flat=True)
+        self.password_input.setStyleSheet("padding-right: 42px;")
+        self.eye_btn = IconButton("eye", "Show password", color=self._muted(), fixed_size=32, flat=True)
         self.eye_btn.clicked.connect(self._toggle_password_visibility)
         grid.addWidget(self.password_input, 0, 0)
         grid.addWidget(self.eye_btn, 0, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -295,10 +283,11 @@ class AuthWidget(QWidget):
     # Helpers
     # ------------------------------------------------------------------
     @staticmethod
-    def _mono_font():
-        from PySide6.QtGui import QFontDatabase, QFont
-
-        return QFont("Consolas", 13)
+    def _mono_font() -> QFont:
+        font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+        font.setPointSize(15)
+        font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 3.0)
+        return font
 
     def _muted(self) -> str:
         return get_tokens(self._theme_name).text_secondary
@@ -308,17 +297,13 @@ class AuthWidget(QWidget):
 
     def _set_step(self, index: int) -> None:
         for i, dot in enumerate(self.step_dots):
-            if i == index:
-                dot.setProperty("current", True)
-                dot.setProperty("done", False)
-            elif i < index:
-                dot.setProperty("current", False)
-                dot.setProperty("done", True)
-            else:
-                dot.setProperty("current", False)
-                dot.setProperty("done", False)
-            dot.style().unpolish(dot)
-            dot.style().polish(dot)
+            current = i == index
+            done = i < index
+            if dot.property("current") != current or dot.property("done") != done:
+                dot.setProperty("current", current)
+                dot.setProperty("done", done)
+                dot.style().unpolish(dot)
+                dot.style().polish(dot)
 
     def _toggle_theme(self) -> None:
         self.theme_change_requested.emit("light" if self._theme_name == "dark" else "dark")
@@ -327,15 +312,15 @@ class AuthWidget(QWidget):
     def normalize_phone(raw: str) -> str:
         """Strip stray spaces/dashes; keep E.164-ish digits and a leading +."""
         cleaned = _PHONE_CLEAN_RE.sub("", (raw or "").strip())
-        if cleaned and not cleaned.startswith("+"):
-            cleaned = "+" + cleaned
-        return cleaned
+        digits = cleaned.replace("+", "")
+        return f"+{digits}" if digits else ""
 
     # ------------------------------------------------------------------
     # Public API (preserved from v1.1.0)
     # ------------------------------------------------------------------
     def set_theme(self, theme_name: str) -> None:
         self._theme_name = theme_name
+        self.brand_logo.setPixmap(get_app_logo_pixmap(34, theme_name))
         self.theme_btn.set_icon_name(self._theme_icon_name(), self._muted())
         self.error_banner.set_theme(theme_name)
         self.eye_btn.set_icon_color(self._muted())
@@ -356,10 +341,10 @@ class AuthWidget(QWidget):
     # Interactions
     # ------------------------------------------------------------------
     def _on_phone_text_changed(self, text: str) -> None:
-        # Normalize as the user types: allow digits and a single leading +
         cleaned = _PHONE_CLEAN_RE.sub("", text)
-        if cleaned and not cleaned.startswith("+") and "+" in text[:1]:
-            pass
+        if "+" in cleaned:
+            leading_plus = cleaned.startswith("+")
+            cleaned = ("+" if leading_plus else "") + cleaned.replace("+", "")
         cursor = self.phone_input.cursorPosition()
         if cleaned != text:
             self.phone_input.blockSignals(True)
@@ -405,7 +390,7 @@ class AuthWidget(QWidget):
         self._set_step(0)
         self.otp_input.clear()
         self.password_input.clear()
-        self.stack.setCurrentIndex(0)
+        self.stack_fader.switch_to(0)
         self.phone_input.setFocus()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802 - Qt naming
@@ -415,10 +400,17 @@ class AuthWidget(QWidget):
                 return
         super().keyPressEvent(event)
 
+    def _focus_phone_safe(self) -> None:
+        try:
+            if self.isVisible() and self.stack.currentIndex() == 0:
+                self.phone_input.setFocus()
+        except RuntimeError:
+            pass
+
     def showEvent(self, event: QShowEvent) -> None:  # noqa: N802 - Qt naming
         super().showEvent(event)
         if self.stack.currentIndex() == 0:
-            QTimer.singleShot(50, self.phone_input.setFocus)
+            QTimer.singleShot(50, self._focus_phone_safe)
 
     # ------------------------------------------------------------------
     # Async flow (guarded against double submission)
@@ -438,7 +430,9 @@ class AuthWidget(QWidget):
     def _trigger_resend_code(self) -> None:
         if self._busy or self._flood_remaining > 0:
             return
-        asyncio.create_task(self._do_send_code(self._active_phone or self.normalize_phone(self.phone_input.text())))
+        asyncio.create_task(
+            self._do_send_code(self._active_phone or self.normalize_phone(self.phone_input.text()))
+        )
 
     async def _do_send_code(self, phone: str) -> None:
         self._clear_error()
@@ -449,7 +443,7 @@ class AuthWidget(QWidget):
             self._active_phone = phone
             self.otp_hint.setText(f"Enter the verification code sent for {phone}.")
             self.otp_input.clear()
-            self.stack.setCurrentIndex(1)
+            self.stack_fader.switch_to(1)
             self._set_step(1)
             self.otp_input.setFocus()
         except AuthFlowError as exc:
@@ -481,7 +475,7 @@ class AuthWidget(QWidget):
         except AuthFlowError as exc:
             if exc.needs_2fa:
                 self.password_input.clear()
-                self.stack.setCurrentIndex(2)
+                self.stack_fader.switch_to(2)
                 self._set_step(2)
                 self.password_input.setFocus()
             else:

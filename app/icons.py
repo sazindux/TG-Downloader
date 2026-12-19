@@ -8,26 +8,44 @@ and never re-parse SVG during hover or repaint. Zero emojis.
 
 from __future__ import annotations
 
+import html
 from functools import lru_cache
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from PySide6.QtGui import QIcon, QPixmap
 
-# Minimal geometric logo mark: rounded-square tile with a clean download
-# glyph. No official Telegram branding.
+# Refined geometric TGDrop brand mark (SVG Tiny 1.2 safe for QtSvg):
+# Electric azure gradient squircle with subtle inner highlight and a sculpted
+# high-speed twin-chevron drop + catch-tray glyph. No third-party branding.
 APP_LOGO_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect x="4" y="4" width="56" height="56" rx="17" fill="#18181B"/>
-  <path d="M32 15.5v20m0 0l-8.5-8.5M32 35.5l8.5-8.5" fill="none" stroke="#FFFFFF"
-        stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M17.5 46.5h29" fill="none" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round"/>
+  <defs>
+    <linearGradient id="tgdrop_bg_dark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#1D4ED8"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="56" height="56" rx="16" fill="url(#tgdrop_bg_dark)"/>
+  <rect x="4.75" y="4.75" width="54.5" height="54.5" rx="15.25" fill="none" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="1.5"/>
+  <path d="M24 20.5 L32 28.5 L40 20.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.45" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M32 16 V37.5" fill="none" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round"/>
+  <path d="M22.5 29.5 L32 39 L41.5 29.5" fill="none" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M18.5 44.5 C21 48 25.5 49 32 49 C38.5 49 43 48 45.5 44.5" fill="none" stroke="#FFFFFF" stroke-width="4.0" stroke-linecap="round"/>
 </svg>"""
 
 _LIGHT_LOGO_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect x="4" y="4" width="56" height="56" rx="17" fill="#111827"/>
-  <path d="M32 15.5v20m0 0l-8.5-8.5M32 35.5l8.5-8.5" fill="none" stroke="#FFFFFF"
-        stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M17.5 46.5h29" fill="none" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round"/>
+  <defs>
+    <linearGradient id="tgdrop_bg_light" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#1E40AF"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="56" height="56" rx="16" fill="url(#tgdrop_bg_light)"/>
+  <rect x="4.75" y="4.75" width="54.5" height="54.5" rx="15.25" fill="none" stroke="#FFFFFF" stroke-opacity="0.26" stroke-width="1.5"/>
+  <path d="M24 20.5 L32 28.5 L40 20.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.45" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M32 16 V37.5" fill="none" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round"/>
+  <path d="M22.5 29.5 L32 39 L41.5 29.5" fill="none" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M18.5 44.5 C21 48 25.5 49 32 49 C38.5 49 43 48 45.5 44.5" fill="none" stroke="#FFFFFF" stroke-width="4.0" stroke-linecap="round"/>
 </svg>"""
 
 
@@ -123,12 +141,12 @@ def media_type_icon_name(media_type: str) -> str:
 
 
 def _screen_dpr() -> float:
-    """Return a sane device pixel ratio (>= 2.0) for crisp icon rendering."""
+    """Return a crisp device pixel ratio capped for low-RAM efficiency."""
     from PySide6.QtGui import QGuiApplication
 
     app = QGuiApplication.instance()
     if app is not None and app.primaryScreen() is not None:
-        return max(2.0, float(app.primaryScreen().devicePixelRatio()))
+        return max(1.5, min(3.0, float(app.primaryScreen().devicePixelRatio())))
     return 2.0
 
 
@@ -152,13 +170,19 @@ def render_svg_pixmap(svg_xml: str, size: int = 20, dpr: float | None = None) ->
     return px
 
 
-def render_avatar_pixmap(initial: str, bg_color: str = "#111827", size: int = 34) -> "QPixmap":
-    """Render a crisp circular monochrome user-initial avatar badge."""
-    ch = (initial or "U").strip()[:1].upper()
+@lru_cache(maxsize=64)
+def render_avatar_pixmap(
+    initial: str,
+    bg_color: str = "#2563EB",
+    size: int = 34,
+    fg_color: str = "#FFFFFF",
+) -> "QPixmap":
+    """Render a crisp circular user-initial avatar badge with guaranteed contrast."""
+    ch = html.escape((initial or "U").strip()[:1].upper() or "U")
     svg = (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">'
-        f'<circle cx="20" cy="20" r="19.5" fill="{bg_color}"/>'
-        '<text x="20" y="26" text-anchor="middle" fill="#FFFFFF" '
+        f'<circle cx="20" cy="20" r="19" fill="{bg_color}"/>'
+        f'<text x="20" y="25.5" text-anchor="middle" fill="{fg_color}" '
         'font-family="Segoe UI, SF Pro Text, Inter, sans-serif" font-size="16" '
         f'font-weight="700">{ch}</text></svg>'
     )
@@ -166,11 +190,11 @@ def render_avatar_pixmap(initial: str, bg_color: str = "#111827", size: int = 34
 
 
 def logo_svg_for_theme(theme_name: str) -> str:
-    """Return the app tile logo SVG suited to the theme (same ink mark)."""
+    """Return the TGDrop brand logo SVG suited to the active theme."""
     return _LIGHT_LOGO_SVG if theme_name == "light" else APP_LOGO_SVG
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=512)
 def _render_icon_pixmap(name: str, color: str, size: int, dpr_key: float) -> "QPixmap":
     template = SVG_ICONS.get(name, SVG_ICONS["file-text"])
     svg_xml = template.format(color=color)
@@ -188,21 +212,23 @@ def get_icon(name: str, color: str = "#F4F4F5", size: int = 20) -> "QIcon":
     key_dpr = _current_dpr_key()
     pixmap = _render_icon_pixmap(name, color, size, key_dpr)
     icon = QIcon(pixmap)
-    # Provide an extra higher-resolution variant so Qt scales crisply on zoom.
-    if key_dpr < 4.0:
-        icon.addPixmap(_render_icon_pixmap(name, color, size, 4.0))
+    if key_dpr < 2.0:
+        icon.addPixmap(_render_icon_pixmap(name, color, size, 2.0))
     return icon
 
 
 def clear_icon_cache() -> None:
     """Clear the in-memory icon pixmap cache (used by tests and DPR changes)."""
     _render_icon_pixmap.cache_clear()
+    render_avatar_pixmap.cache_clear()
+    get_app_logo_pixmap.cache_clear()
+    get_app_icon.cache_clear()
 
 
 @lru_cache(maxsize=32)
-def get_app_logo_pixmap(size: int = 36) -> "QPixmap":
-    """Return the TGDrop minimal logo mark rendered as a QPixmap."""
-    return render_svg_pixmap(APP_LOGO_SVG, size=size)
+def get_app_logo_pixmap(size: int = 36, theme_name: str = "dark") -> "QPixmap":
+    """Return the TGDrop geometric logo mark rendered as a crisp QPixmap."""
+    return render_svg_pixmap(logo_svg_for_theme(theme_name), size=size)
 
 
 @lru_cache(maxsize=8)
